@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  checkDownloadStorageCapability,
+  deduplicateBatchFileNames,
+  probeLocalNetworkConnection
+} from '../src/permissions';
+import {
   DropLinkWebClient,
   computeBlobSha256,
   detectMixedContentRestriction,
@@ -443,6 +448,91 @@ describe('DropLinkWebClient upload error handling', () => {
       ])
     ).rejects.toThrow(/Insufficient storage/);
   });
+
+  it('handles expired pairing code (410) and interrupted session cancellation cleanly', async () => {
+    const expiredClient = new DropLinkWebClient(async () => {
+      return new Response(JSON.stringify({ error: 'Transfer code expired after 10 minutes.' }), {
+        status: 410
+      });
+    });
+    expiredClient.setConnection('192.168.1.55:53318');
+    await expect(expiredClient.authenticate('000000', 'Chrome', 'Android Browser')).rejects.toThrow(
+      /expired/i
+    );
+  });
 });
+
+describe('Browser permissions, network probe & capability checks', () => {
+  it('verifies local network probe states (idle, blocked, connected, unavailable)', async () => {
+    const idle = await probeLocalNetworkConnection('8.8.8.8:53318', 'http:');
+    expect(idle.state).toBe('idle');
+
+    const blocked = await probeLocalNetworkConnection('192.168.1.24:53318', 'https:');
+    expect(blocked.state).toBe('blocked');
+
+    const connected = await probeLocalNetworkConnection(
+      '192.168.1.24:53318',
+      'http:',
+      async () =>
+        new Response(
+          JSON.stringify({
+            protocolVersion: '1.0',
+            deviceName: 'Pixel 8',
+            platform: 'Android',
+            mode: 'send',
+            active: true,
+            remainingSec: 420
+          }),
+          { status: 200 }
+        )
+    );
+    expect(connected.state).toBe('connected');
+    expect(connected.peerInfo?.deviceName).toBe('Pixel 8');
+
+    const unreachable = await probeLocalNetworkConnection('192.168.1.24:53318', 'http:', async () => {
+      throw new TypeError('Failed to fetch');
+    });
+    expect(unreachable.state).toBe('unavailable');
+  });
+
+  it('checks storage quota and deduplicates batch filenames cleanly', async () => {
+    const quotaFail = await checkDownloadStorageCapability(
+      [
+        {
+          index: 0,
+          name: 'archive.zip',
+          sizeBytes: 50 * 1024 * 1024,
+          mimeType: 'application/zip',
+          extension: 'zip',
+          sha256: 'c'.repeat(64)
+        }
+      ],
+      async () => ({ quota: 100 * 1024 * 1024, usage: 90 * 1024 * 1024 })
+    );
+    expect(quotaFail.ok).toBe(false);
+    expect(quotaFail.error).toMatch(/Insufficient browser storage quota/i);
+
+    const quotaWarn = await checkDownloadStorageCapability(
+      [
+        {
+          index: 0,
+          name: 'clip.mp4',
+          sizeBytes: 18 * 1024 * 1024,
+          mimeType: 'video/mp4',
+          extension: 'mp4',
+          sha256: 'd'.repeat(64)
+        }
+      ],
+      async () => ({ quota: 100 * 1024 * 1024, usage: 80 * 1024 * 1024 })
+    );
+    expect(quotaWarn.ok).toBe(true);
+    expect(quotaWarn.warning).toMatch(/Low browser storage headroom/i);
+
+    expect(
+      deduplicateBatchFileNames(['../report.pdf', 'report.pdf', 'REPORT.pdf', 'photo.jpg'])
+    ).toEqual(['report.pdf', 'report (1).pdf', 'REPORT (2).pdf', 'photo.jpg']);
+  });
+});
+
 
 

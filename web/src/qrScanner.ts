@@ -1,20 +1,31 @@
 import jsQR from 'jsqr';
+import type { CameraPermState } from './permissions';
 
 export interface QrScannerSession {
   stop: () => void;
 }
 
+export interface QrScannerError {
+  message: string;
+  permissionState: CameraPermState;
+}
+
 /**
  * Starts the camera ONLY when explicitly requested by user tap.
- * Stops all media tracks immediately upon detection, close, or error.
+ * Requests rear camera when available and stops all media tracks immediately on close/decode/error.
  */
 export async function startQrScanner(
   videoEl: HTMLVideoElement,
   onDecoded: (rawText: string) => void,
-  onError: (message: string) => void
+  onError: (err: QrScannerError) => void,
+  onPermissionGranted?: () => void
 ): Promise<QrScannerSession> {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    onError('Camera scanning requires HTTPS or localhost in this browser. Enter the IP and 6-digit code manually.');
+    onError({
+      permissionState: 'unavailable',
+      message:
+        'Camera scanning requires HTTPS or localhost in this browser. Enter the local Wi-Fi IP and 6-digit code manually.'
+    });
     return { stop: () => undefined };
   }
 
@@ -44,6 +55,7 @@ export async function startQrScanner(
       return { stop };
     }
 
+    onPermissionGranted?.();
     videoEl.srcObject = stream;
     videoEl.setAttribute('playsinline', 'true');
     await videoEl.play();
@@ -75,11 +87,24 @@ export async function startQrScanner(
     rafId = requestAnimationFrame(tick);
   } catch (err) {
     stop();
-    const msg =
-      err instanceof Error && err.name === 'NotAllowedError'
-        ? 'Camera permission denied. Enter the sender LAN IP and 6-digit code manually.'
-        : 'Could not open camera on this device. Enter the sender LAN IP and 6-digit code manually.';
-    onError(msg);
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+      onError({
+        permissionState: 'denied',
+        message:
+          'Camera permission denied. Enable Camera access in your browser site settings (tap the address-bar lock/aA icon) or enter the 6-digit pairing code manually below.'
+      });
+    } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+      onError({
+        permissionState: 'unavailable',
+        message: 'No camera was found on this device. Enter the Wi-Fi IP and 6-digit code manually.'
+      });
+    } else {
+      onError({
+        permissionState: 'unavailable',
+        message: 'Could not open camera right now. Enter the Wi-Fi IP and 6-digit code manually.'
+      });
+    }
   }
 
   return { stop };

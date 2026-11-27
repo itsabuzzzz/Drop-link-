@@ -6,15 +6,26 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="DropLink" />
-  <meta name="theme-color" content="#F7F9FC" />
-  <meta name="description" content="DropLink — Direct local Wi-Fi file sharing client with Liquid Glass design and SHA-256 verification." />
+  <meta name="theme-color" content="#F7F9FC" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#090F1A" media="(prefers-color-scheme: dark)" />
+  <meta name="description" content="DropLink — Direct local Wi-Fi file sharing with Liquid Glass design, real browser permissions, and SHA-256 verification." />
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="apple-touch-icon" href="./icon-192.png" />
-  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="64x64" href="./favicon-64.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./droplink-logo-192.png" />
   <title>DropLink · Local Wi-Fi File Transfer</title>
 </head>
 <body>
-  <div id="app" class="app-root"></div>
+  <div id="app" class="app-root">
+    <div class="boot-screen" aria-busy="true" aria-label="Loading DropLink">
+      <div class="boot-card">
+        <img class="boot-logo" src="./droplink-logo-192.png" alt="DropLink official logo" width="76" height="76" />
+        <div class="boot-title">DropLink</div>
+        <div class="boot-sub">Direct Local Wi-Fi File Sharing</div>
+      </div>
+    </div>
+  </div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
