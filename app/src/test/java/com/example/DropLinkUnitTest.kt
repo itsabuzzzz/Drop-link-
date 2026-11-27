@@ -120,9 +120,11 @@ class DropLinkUnitTest {
 
     @Test
     fun webPortal_rendersEscapedDeviceName_v1Endpoints_andPwaManifest() {
-        val html = WebPortalHtml.buildHtml("Pixel <Test>")
+        val html = WebPortalHtml.buildHtml("Pixel <Test>", "receive")
         assertTrue(html.contains("Pixel &lt;Test&gt;"))
         assertTrue(html.contains("/api/v1/auth"))
+        assertTrue(html.contains("/api/v1/upload/init"))
+        assertTrue(html.contains("hello.ahmad.digital@gmail.com"))
         assertTrue(html.contains("history.replaceState"))
         assertTrue(html.contains("/manifest.webmanifest"))
 
@@ -150,27 +152,31 @@ class DropLinkUnitTest {
             sha256 = shaHex
         )
 
+        val tempDir = Files.createTempDirectory("droplink_srv_send").toFile()
         var requestedPeerId: String? = null
         val server = LocalTransferServer(
             securityManager = mgr,
             onPeerAuthRequested = { req -> requestedPeerId = req.peerId },
             onTransferStateChanged = { _, _, _, _, _ -> },
-            openContentStream = { ByteArrayInputStream(payload) }
+            openContentStream = { ByteArrayInputStream(payload) },
+            uploadTempDirProvider = { tempDir },
+            availableStorageProvider = { 512L * 1024L * 1024L }
         )
 
-        // Must refuse binding to non-LAN public IP
-        var threw = false
         try {
-            server.start("8.8.8.8", "TestHost", listOf(item), 256, preferredPort = 0)
-        } catch (_: IllegalArgumentException) {
-            threw = true
-        }
-        assertTrue(threw)
+            // Must refuse binding to non-LAN public IP
+            var threw = false
+            try {
+                server.start("8.8.8.8", "TestHost", listOf(item), 256, preferredPort = 0)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue(threw)
 
-        val port = server.start("127.0.0.1", "TestHost", listOf(item), 256, preferredPort = 0)
-        val http = OkHttpClient()
-        try {
-            // 1. Untrusted Origin rejected with 403
+            val port = server.start("127.0.0.1", "TestHost", listOf(item), 256, preferredPort = 0)
+            val http = OkHttpClient()
+
+            // Untrusted Origin rejected with 403
             val evilOriginResp = http.newCall(
                 Request.Builder()
                     .url("http://127.0.0.1:$port/api/v1/info")
@@ -180,19 +186,19 @@ class DropLinkUnitTest {
             assertEquals(403, evilOriginResp.code)
             evilOriginResp.close()
 
-            // 2. Trusted GitHub Pages origin echoed back cleanly (no wildcard *)
+            // Trusted GitHub Pages origin echoed back cleanly (no wildcard *)
             val okOriginResp = http.newCall(
                 Request.Builder()
                     .url("http://127.0.0.1:$port/api/v1/info")
-                    .header("Origin", "https://user.github.io")
+                    .header("Origin", "https://itsabuzzzz.github.io")
                     .build()
             ).execute()
             assertEquals(200, okOriginResp.code)
-            assertEquals("https://user.github.io", okOriginResp.header("Access-Control-Allow-Origin"))
+            assertEquals("https://itsabuzzzz.github.io", okOriginResp.header("Access-Control-Allow-Origin"))
             assertEquals("nosniff", okOriginResp.header("X-Content-Type-Options"))
             okOriginResp.close()
 
-            // 3. Request smuggling indicator (Transfer-Encoding) rejected with 400
+            // Request smuggling indicator (Transfer-Encoding) rejected with 400
             Socket("127.0.0.1", port).use { rawSock ->
                 rawSock.getOutputStream().write(
                     "GET /api/v1/info HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nTransfer-Encoding: chunked\r\n\r\n".toByteArray()
@@ -202,7 +208,7 @@ class DropLinkUnitTest {
                 assertTrue(statusLine.contains("400"))
             }
 
-            // 4. Authenticate with valid 6-digit code
+            // Authenticate with valid 6-digit code
             val authReqBody = """{"protocolVersion":"1.0","code":"$code","peerName":"UnitPeer","peerPlatform":"JVM"}"""
                 .toRequestBody("application/json".toMediaType())
             val authResp = http.newCall(
@@ -214,11 +220,11 @@ class DropLinkUnitTest {
             assertEquals(200, authResp.code)
             val authBodyStr = authResp.body?.string().orEmpty()
             authResp.close()
-            val tokenMatch = Regex("\"token\":\"([^\"]+)\"").find(authBodyStr)
-            val token = tokenMatch?.groupValues?.get(1) ?: error("Missing token in auth response")
+            val token = Regex("\"token\":\"([^\"]+)\"").find(authBodyStr)?.groupValues?.get(1)
+                ?: error("Missing token in auth response")
             val peerId = requestedPeerId ?: error("Peer callback not triggered")
 
-            // 5. File access blocked before sender approves
+            // File access blocked before sender approves
             val unapprovedFileResp = http.newCall(
                 Request.Builder()
                     .url("http://127.0.0.1:$port/api/v1/file/0")
@@ -228,7 +234,7 @@ class DropLinkUnitTest {
             assertEquals(403, unapprovedFileResp.code)
             unapprovedFileResp.close()
 
-            // 6. Approve peer -> full file download + SHA-256 header
+            // Approve peer -> full file download + SHA-256 header
             mgr.approvePeer(peerId)
             val fullResp = http.newCall(
                 Request.Builder()
@@ -241,7 +247,7 @@ class DropLinkUnitTest {
             assertArrayEquals(payload, fullResp.body?.bytes())
             fullResp.close()
 
-            // 7. Partial range download (bytes 9..16) -> 206 Partial Content
+            // Partial range download -> 206 Partial Content
             val rangeResp = http.newCall(
                 Request.Builder()
                     .url("http://127.0.0.1:$port/api/v1/file/0")
@@ -254,7 +260,7 @@ class DropLinkUnitTest {
             assertArrayEquals(payload.copyOfRange(9, 17), rangeResp.body?.bytes())
             rangeResp.close()
 
-            // 8. Out-of-bounds range -> 416 Range Not Satisfiable
+            // Out-of-bounds range -> 416 Range Not Satisfiable
             val badRangeResp = http.newCall(
                 Request.Builder()
                     .url("http://127.0.0.1:$port/api/v1/file/0")
@@ -266,6 +272,156 @@ class DropLinkUnitTest {
             badRangeResp.close()
         } finally {
             server.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun receiveHost_verifiesApprovalGate_chunks_offsetConflict_shaMismatchCleanup_andSuccess() {
+        val uploadBytes = "DropLink-Browser-To-Android-Verified-Bytes!".toByteArray()
+        val expectedSha = MessageDigest.getInstance("SHA-256")
+            .digest(uploadBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val tempDir = Files.createTempDirectory("droplink_srv_rx").toFile()
+        val mgr = SecuritySessionManager()
+        val (_, code) = mgr.createNewSession()
+        var peerId: String? = null
+        var savedBytes: ByteArray? = null
+
+        val server = LocalTransferServer(
+            securityManager = mgr,
+            onPeerAuthRequested = { peerId = it.peerId },
+            onTransferStateChanged = { _, _, _, _, _ -> },
+            openContentStream = { null },
+            uploadTempDirProvider = { tempDir },
+            availableStorageProvider = { 512L * 1024L * 1024L },
+            onUploadFileVerified = { _, partFile ->
+                savedBytes = partFile.readBytes()
+                "content://saved/uploaded.txt"
+            }
+        )
+
+        try {
+            val port = server.startReceiveHost("127.0.0.1", "PixelRx", preferredPort = 0)
+            val http = OkHttpClient()
+
+            // Authenticate
+            val authResp = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/auth")
+                    .post("""{"protocolVersion":"1.0","code":"$code","peerName":"Chrome","peerPlatform":"Web"}""".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(200, authResp.code)
+            val token = Regex("\"token\":\"([^\"]+)\"").find(authResp.body?.string().orEmpty())?.groupValues?.get(1)
+                ?: error("Missing token")
+            authResp.close()
+
+            val initJson = """{"protocolVersion":"1.0","files":[{"name":"uploaded.txt","sizeBytes":${uploadBytes.size},"mimeType":"text/plain","sha256":"$expectedSha"}]}"""
+
+            // Upload init blocked (403) BEFORE receiver approves
+            val blockedInit = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/upload/init")
+                    .header("Authorization", "Bearer $token")
+                    .post(initJson.toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(403, blockedInit.code)
+            blockedInit.close()
+
+            // Approve peer
+            mgr.approvePeer(peerId!!)
+
+            // Upload init succeeds
+            val okInit = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/upload/init")
+                    .header("Authorization", "Bearer $token")
+                    .post(initJson.toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(200, okInit.code)
+            okInit.close()
+
+            // Out-of-order offset -> 409 Conflict
+            val badOffsetResp = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/upload/chunk/0")
+                    .header("Authorization", "Bearer $token")
+                    .header("X-Upload-Offset", "5")
+                    .post(uploadBytes.copyOfRange(0, 10).toRequestBody("application/octet-stream".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(409, badOffsetResp.code)
+            badOffsetResp.close()
+
+            // Send two sequential chunks
+            val mid = 15
+            val c1 = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/upload/chunk/0")
+                    .header("Authorization", "Bearer $token")
+                    .header("X-Upload-Offset", "0")
+                    .post(uploadBytes.copyOfRange(0, mid).toRequestBody("application/octet-stream".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(200, c1.code)
+            c1.close()
+
+            val c2 = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/upload/chunk/0")
+                    .header("Authorization", "Bearer $token")
+                    .header("X-Upload-Offset", mid.toString())
+                    .post(uploadBytes.copyOfRange(mid, uploadBytes.size).toRequestBody("application/octet-stream".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(200, c2.code)
+            c2.close()
+
+            // Finish verifies SHA-256 and saves bytes
+            val fin = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/upload/finish/0")
+                    .header("Authorization", "Bearer $token")
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(200, fin.code)
+            assertTrue(fin.body?.string().orEmpty().contains("\"verified\":true"))
+            fin.close()
+            assertArrayEquals(uploadBytes, savedBytes)
+            assertEquals(0, tempDir.listFiles()?.size ?: 0)
+
+            // Now test SHA mismatch deletes temp .part file and returns 422
+            val badInitJson = """{"protocolVersion":"1.0","files":[{"name":"bad.txt","sizeBytes":${uploadBytes.size},"mimeType":"text/plain","sha256":"${"0".repeat(64)}"}]}"""
+            http.newCall(
+                Request.Builder().url("http://127.0.0.1:$port/api/v1/upload/init")
+                    .header("Authorization", "Bearer $token")
+                    .post(badInitJson.toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute().close()
+            http.newCall(
+                Request.Builder().url("http://127.0.0.1:$port/api/v1/upload/chunk/0")
+                    .header("Authorization", "Bearer $token")
+                    .header("X-Upload-Offset", "0")
+                    .post(uploadBytes.toRequestBody("application/octet-stream".toMediaType()))
+                    .build()
+            ).execute().close()
+            val badFin = http.newCall(
+                Request.Builder().url("http://127.0.0.1:$port/api/v1/upload/finish/0")
+                    .header("Authorization", "Bearer $token")
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute()
+            assertEquals(422, badFin.code)
+            badFin.close()
+            assertEquals(0, tempDir.listFiles()?.size ?: 0)
+        } finally {
+            server.stop()
+            tempDir.deleteRecursively()
         }
     }
 }

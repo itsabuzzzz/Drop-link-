@@ -1,10 +1,15 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,10 +33,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,16 +60,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.LocalFileHelper
 import com.example.model.DiscoveredDevice
 import com.example.model.LocalNetworkStatus
 import com.example.model.SessionPhase
 import com.example.qr.QrScannerDialogOverlay
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalLiquidGlassColors
 import com.example.viewmodel.ReceiveUiState
 
@@ -83,6 +96,10 @@ fun ReceiveScreen(
     onTogglePause: () -> Unit,
     onCancel: () -> Unit,
     onReset: () -> Unit,
+    onStartReceiveHost: () -> Unit,
+    onStopReceiveHost: () -> Unit,
+    onApproveUploadPeer: (String) -> Unit,
+    onDenyUploadPeer: (String) -> Unit,
     onBack: () -> Unit
 ) {
     val glass = LocalLiquidGlassColors.current
@@ -431,6 +448,116 @@ fun ReceiveScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                             }
                             Text("Connect & Receive", color = Color.White)
+                        }
+                    }
+
+                    // Host Receive Session for Web Sender uploads
+                    val rxHost = uiState.receiveHost
+                    rxHost.pendingPeers.forEach { peer ->
+                        PeerApprovalCard(
+                            peer = peer,
+                            subtitle = "Verified 6-digit code. Approve before sender exposes filenames or uploads bytes.",
+                            onApprove = { onApproveUploadPeer(peer.peerId) },
+                            onDeny = { onDenyUploadPeer(peer.peerId) }
+                        )
+                    }
+
+                    LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                        if (!rxHost.active) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Receive from Web App", style = MaterialTheme.typography.titleMedium, color = glass.textPrimary)
+                                    Text(
+                                        text = "Generate a 6-digit code & QR so the DropLink website can send files to this phone.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = glass.textSecondary
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedButton(
+                                onClick = onStartReceiveHost,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("start_receive_host_button"),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Show Receive Code & QR")
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Ready for Web Sender", style = MaterialTheme.typography.titleMedium, color = glass.textPrimary)
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Icon(Icons.Rounded.Timer, contentDescription = "Code expiry", tint = glass.accent, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = LocalFileHelper.formatDuration(rxHost.remainingExpirySec),
+                                            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = glass.accent)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                rxHost.qrBitmap?.let { bmp ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(180.dp)
+                                            .clip(RoundedCornerShape(22.dp))
+                                            .background(Color.White)
+                                            .border(1.dp, glass.glassBorderBottom, RoundedCornerShape(22.dp))
+                                            .padding(10.dp)
+                                    ) {
+                                        Image(bitmap = bmp.asImageBitmap(), contentDescription = "Receive QR code", modifier = Modifier.fillMaxSize())
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                SixDigitCodeDisplay(code = rxHost.secretCode)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = rxHost.localUrl,
+                                    style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, color = glass.textSecondary),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cb.setPrimaryClip(ClipData.newPlainText("DropLink Receive Code", rxHost.secretCode))
+                                            Toast.makeText(context, "Receive code copied", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.weight(1f).height(48.dp),
+                                        shape = RoundedCornerShape(16.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Copy Code")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onStopReceiveHost,
+                                        modifier = Modifier.weight(1f).height(48.dp),
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, glass.error.copy(alpha = 0.5f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = glass.error)
+                                    ) {
+                                        Text("Stop Host")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

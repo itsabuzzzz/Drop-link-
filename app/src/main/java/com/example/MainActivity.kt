@@ -104,6 +104,10 @@ class MainActivity : ComponentActivity() {
                                 onTogglePause = vm::toggleReceivePause,
                                 onCancel = vm::cancelActiveReceiveTransfer,
                                 onReset = vm::resetReceiveFlow,
+                                onStartReceiveHost = vm::startReceiveHostSession,
+                                onStopReceiveHost = vm::stopReceiveHostSession,
+                                onApproveUploadPeer = vm::approveReceiveHostPeer,
+                                onDenyUploadPeer = vm::denyReceiveHostPeer,
                                 onBack = { navController.popBackStack() }
                             )
                         }

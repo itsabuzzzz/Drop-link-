@@ -1,7 +1,8 @@
-const SHELL_CACHE = 'droplink-shell-v1';
+const SHELL_CACHE = 'droplink-shell-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
+  './404.html',
   './manifest.webmanifest',
   './icon-192.png',
   './icon-512.png'
@@ -9,28 +10,56 @@ const SHELL_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).then(() => self.skipWaiting())
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k)))
+      )
+      .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+
   const url = new URL(event.request.url);
-  // NEVER cache API requests, local LAN transfers, or non-GET requests
-  if (event.request.method !== 'GET' || url.pathname.includes('/api/')) {
+
+  // Strict privacy: NEVER cache API requests, pairing codes, tokens, or cross-origin LAN transfers
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.includes('/api/') ||
+    url.searchParams.has('code') ||
+    url.searchParams.has('sid')
+  ) {
     return;
   }
-  // Only cache same-origin static app-shell assets
-  if (url.origin !== self.location.origin) {
+
+  // Network-first for HTML navigation so deployments stay fresh, with offline shell fallback
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const clone = resp.clone();
+            caches.open(SHELL_CACHE).then((c) => c.put('./index.html', clone));
+          }
+          return resp;
+        })
+        .catch(() => caches.match('./index.html'))
+    );
     return;
   }
+
+  // Cache-first for immutable hashed static assets (JS/CSS/icons/manifest)
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
@@ -40,7 +69,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, clone));
         }
         return resp;
-      }).catch(() => caches.match('./index.html'));
+      });
     })
   );
 });

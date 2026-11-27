@@ -23,6 +23,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -34,12 +35,17 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Install & test web client
+      - name: Install, test & build web client
         working-directory: web
         run: |
           npm ci
           npm test
           npm run build
+          test -f dist/index.html
+          test -f dist/404.html
+          test -f dist/.nojekyll
+          test -f dist/sw.js
+          test -f dist/manifest.webmanifest
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

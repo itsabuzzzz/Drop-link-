@@ -43,6 +43,23 @@ export interface ParsedConnectionTarget {
   baseUrl: string;
   code?: string;
   sessionId?: string;
+  mode?: 'send' | 'receive';
+}
+
+export interface UploadFileMetadata {
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  sha256: string;
+}
+
+export interface UploadProgress {
+  fileIndex: number;
+  fileName: string;
+  bytesDone: number;
+  totalBytes: number;
+  speedBps: number;
+  etaSeconds: number;
 }
 
 export interface DownloadProgress {
@@ -120,13 +137,15 @@ export function parseDropLinkUrl(rawUrl: string): ParsedConnectionTarget | null 
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
     const codeRaw = parsed.searchParams.get('code')?.trim() ?? '';
     const sidRaw = parsed.searchParams.get('sid')?.trim() ?? undefined;
+    const modeRaw = parsed.searchParams.get('mode')?.trim();
     const code = /^\d{6}$/.test(codeRaw) ? codeRaw : undefined;
     return {
       host: parsed.hostname,
       port,
       baseUrl: `http://${parsed.hostname}:${port}`,
       code,
-      sessionId: sidRaw
+      sessionId: sidRaw,
+      mode: modeRaw === 'receive' ? 'receive' : modeRaw === 'send' ? 'send' : undefined
     };
   } catch {
     return null;
@@ -511,4 +530,215 @@ export class DropLinkWebClient {
       throw err;
     }
   }
+
+  async initUpload(files: UploadFileMetadata[]): Promise<UploadInitResponse> {
+    if (!this.token) throw new Error('Missing session authorization token.');
+    const url = `${this.requireBaseUrl()}/api/v1/upload/init`;
+    const res = await this.fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        protocolVersion: PROTOCOL_VERSION,
+        files: files.map((f) => ({
+          name: sanitizeFileName(f.name),
+          sizeBytes: f.sizeBytes,
+          mimeType: f.mimeType || 'application/octet-stream',
+          sha256: f.sha256
+        }))
+      })
+    });
+    const body = (await res.json().catch(() => ({}))) as { error?: string } & Partial<UploadInitResponse>;
+    if (!res.ok) {
+      throw new Error(body.error ?? `Upload initialization failed (HTTP ${res.status})`);
+    }
+    return {
+      protocolVersion: body.protocolVersion ?? PROTOCOL_VERSION,
+      ok: Boolean(body.ok ?? true),
+      fileCount: Number(body.fileCount ?? files.length),
+      maxChunkBytes: Number(body.maxChunkBytes ?? UPLOAD_CHUNK_BYTES)
+    };
+  }
+
+  async uploadFileChunked(
+    index: number,
+    blob: Blob,
+    declaredMeta: UploadFileMetadata,
+    totalSessionBytes: number,
+    bytesAlreadyDone: number,
+    startedAtMs: number,
+    onProgress: (p: UploadProgress) => void,
+    chunkBytes: number = UPLOAD_CHUNK_BYTES
+  ): Promise<UploadCompletedResult> {
+    if (!this.token) throw new Error('Missing session authorization token.');
+    const baseUrl = this.requireBaseUrl();
+    const totalFileBytes = blob.size;
+    const effectiveChunkBytes = Math.max(16 * 1024, Math.min(chunkBytes, 1024 * 1024));
+
+    let offset = 0;
+    let resyncAttempts = 0;
+    this.activeAbort = new AbortController();
+
+    while (offset < totalFileBytes) {
+      while (this.paused) {
+        await new Promise((r) => setTimeout(r, 250));
+        if (this.activeAbort?.signal.aborted) {
+          throw new Error('Upload cancelled.');
+        }
+      }
+      if (this.activeAbort.signal.aborted) {
+        throw new Error('Upload cancelled.');
+      }
+
+      const end = Math.min(totalFileBytes, offset + effectiveChunkBytes);
+      const sliceBuf = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+
+      const res = await this.fetchImpl(`${baseUrl}/api/v1/upload/chunk/${index}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          'X-Upload-Offset': String(offset),
+          'Content-Type': 'application/octet-stream'
+        },
+        body: sliceBuf,
+        signal: this.activeAbort.signal
+      });
+
+      if (res.status === 423) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+
+      if (res.status === 409) {
+        const conflict = (await res.json().catch(() => ({}))) as { expectedOffset?: number; error?: string };
+        if (
+          typeof conflict.expectedOffset === 'number' &&
+          conflict.expectedOffset >= 0 &&
+          conflict.expectedOffset <= totalFileBytes &&
+          resyncAttempts < 8
+        ) {
+          resyncAttempts += 1;
+          offset = conflict.expectedOffset;
+          continue;
+        }
+        throw new Error(conflict.error ?? 'Upload offset mismatch on receiver.');
+      }
+
+      const chunkBody = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        bytesWritten?: number;
+      };
+      if (!res.ok) {
+        throw new Error(chunkBody.error ?? `Upload chunk failed (HTTP ${res.status})`);
+      }
+
+      resyncAttempts = 0;
+      offset = typeof chunkBody.bytesWritten === 'number' ? chunkBody.bytesWritten : end;
+
+      const aggregate = bytesAlreadyDone + offset;
+      const elapsedSec = Math.max(0.2, (Date.now() - startedAtMs) / 1000);
+      const speedBps = Math.round(aggregate / elapsedSec);
+      const remainingBytes = Math.max(0, totalSessionBytes - aggregate);
+      const etaSeconds = speedBps > 0 ? Math.ceil(remainingBytes / speedBps) : 0;
+
+      onProgress({
+        fileIndex: index,
+        fileName: declaredMeta.name,
+        bytesDone: aggregate,
+        totalBytes: totalSessionBytes,
+        speedBps,
+        etaSeconds
+      });
+    }
+
+    const finishRes = await this.fetchImpl(`${baseUrl}/api/v1/upload/finish/${index}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: '{}',
+      signal: this.activeAbort.signal
+    });
+    const finishBody = (await finishRes.json().catch(() => ({}))) as {
+      error?: string;
+      ok?: boolean;
+      verified?: boolean;
+      sha256?: string;
+      savedUri?: string;
+    };
+    if (!finishRes.ok || !finishBody.verified) {
+      throw new Error(
+        finishBody.error ?? `Receiver could not verify ${declaredMeta.name} (HTTP ${finishRes.status})`
+      );
+    }
+
+    return {
+      index,
+      name: declaredMeta.name,
+      sizeBytes: declaredMeta.sizeBytes,
+      mimeType: declaredMeta.mimeType,
+      sha256: finishBody.sha256 || declaredMeta.sha256,
+      verified: true,
+      savedUri: finishBody.savedUri
+    };
+  }
+
+  async cancelUpload(): Promise<void> {
+    if (!this.token) return;
+    const url = `${this.requireBaseUrl()}/api/v1/upload/cancel`;
+    await this.fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: '{}'
+    }).catch(() => undefined);
+  }
 }
+
+export const UPLOAD_CHUNK_BYTES = 256 * 1024;
+
+export interface UploadInitResponse {
+  protocolVersion: string;
+  ok: boolean;
+  fileCount: number;
+  maxChunkBytes: number;
+}
+
+export interface UploadCompletedResult {
+  index: number;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  sha256: string;
+  verified: boolean;
+  savedUri?: string;
+}
+
+export async function computeBlobSha256(
+  blob: Blob,
+  onProgress?: (bytesHashed: number, totalBytes: number) => void
+): Promise<string> {
+  const hasher = new Sha256();
+  const total = blob.size;
+  if (total === 0) {
+    onProgress?.(0, 0);
+    return hasher.digestHex();
+  }
+
+  const sliceSize = 256 * 1024;
+  let offset = 0;
+  while (offset < total) {
+    const end = Math.min(total, offset + sliceSize);
+    const buf = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+    hasher.update(buf);
+    offset = end;
+    onProgress?.(offset, total);
+  }
+  return hasher.digestHex();
+}
+

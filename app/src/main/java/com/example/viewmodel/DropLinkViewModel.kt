@@ -54,6 +54,16 @@ data class SendUiState(
     val progress: TransferProgressState = TransferProgressState()
 )
 
+data class ReceiveHostUiState(
+    val active: Boolean = false,
+    val secretCode: String = "",
+    val localUrl: String = "",
+    val qrBitmap: Bitmap? = null,
+    val remainingExpirySec: Long = 0L,
+    val pendingPeers: List<PendingPeerRequest> = emptyList(),
+    val approvedPeerName: String? = null
+)
+
 data class ReceiveUiState(
     val hostInput: String = "",
     val portInput: String = "53318",
@@ -67,7 +77,8 @@ data class ReceiveUiState(
     val receivedFiles: List<TransferFileItem> = emptyList(),
     val progress: TransferProgressState = TransferProgressState(),
     val errorMessage: String? = null,
-    val isClientIsolationHint: Boolean = false
+    val isClientIsolationHint: Boolean = false,
+    val receiveHost: ReceiveHostUiState = ReceiveHostUiState()
 )
 
 class DropLinkViewModel(application: Application) : AndroidViewModel(application) {
@@ -81,6 +92,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
     val networkMonitor = LocalNetworkMonitor(appContext)
     val nsdDiscovery = NsdDiscoveryManager(appContext)
     private val securityManager = SecuritySessionManager()
+    private val receiveSecurityManager = SecuritySessionManager()
     private val transferClient = LocalTransferClient(appContext)
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
@@ -100,6 +112,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
     val receiveState: StateFlow<ReceiveUiState> = _receiveState.asStateFlow()
 
     private var expiryTimerJob: Job? = null
+    private var receiveHostExpiryJob: Job? = null
     private var receiverPollJob: Job? = null
     private var receiverDownloadJob: Job? = null
     private val rxPauseFlag = AtomicBoolean(false)
@@ -116,6 +129,63 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         },
         onTransferStateChanged = { phase, done, total, speed, msg ->
             handleServerTransferProgress(phase, done, total, speed, msg)
+        }
+    )
+
+    private val receiveHostServer = LocalTransferServer(
+        context = appContext,
+        securityManager = receiveSecurityManager,
+        onPeerAuthRequested = { req ->
+            playFeedbackChime()
+            _receiveState.update { st ->
+                st.copy(
+                    receiveHost = st.receiveHost.copy(
+                        pendingPeers = st.receiveHost.pendingPeers + req
+                    )
+                )
+            }
+        },
+        onTransferStateChanged = { phase, done, total, speed, msg ->
+            handleReceiveHostProgress(phase, done, total, speed, msg)
+        },
+        onUploadFilesDeclared = { files ->
+            _receiveState.update { st ->
+                st.copy(
+                    previewFiles = files,
+                    progress = st.progress.copy(
+                        totalFiles = files.size,
+                        totalBytes = files.sumOf { it.sizeBytes }
+                    )
+                )
+            }
+        },
+        onUploadFileVerified = { verifiedItem, partFile ->
+            val savedUri = LocalFileHelper.saveVerifiedFileToDownloads(
+                context = appContext,
+                tempFile = partFile,
+                requestedName = verifiedItem.name,
+                mimeType = verifiedItem.mimeType
+            )
+            val savedItem = verifiedItem.copy(uriString = savedUri.toString(), verified = true)
+            val peerName = _receiveState.value.receiveHost.approvedPeerName ?: "Web Sender"
+            historyRepo.addRecord(
+                TransferRecord(
+                    direction = TransferDirection.RECEIVED,
+                    fileName = savedItem.name,
+                    mimeType = savedItem.mimeType,
+                    fileSizeBytes = savedItem.sizeBytes,
+                    localUri = savedItem.uriString,
+                    peerName = peerName,
+                    sha256 = savedItem.sha256,
+                    verified = true,
+                    status = "Verified",
+                    timestampMs = System.currentTimeMillis()
+                )
+            )
+            _receiveState.update { st ->
+                st.copy(receivedFiles = st.receivedFiles + savedItem)
+            }
+            savedItem.uriString
         }
     )
 
@@ -677,6 +747,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         rxCancelFlag.set(true)
         receiverPollJob?.cancel()
         receiverDownloadJob?.cancel()
+        stopReceiveHostSession()
         val st = _receiveState.value
         val host = st.hostInput.trim()
         val port = st.portInput.toIntOrNull() ?: 53318
@@ -693,10 +764,139 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
     fun resetReceiveFlow() {
         receiverPollJob?.cancel()
         receiverDownloadJob?.cancel()
+        stopReceiveHostSession()
         rxPauseFlag.set(false)
         rxCancelFlag.set(false)
         LocalFileHelper.cleanupAllTempParts(appContext)
         _receiveState.update { ReceiveUiState() }
+    }
+
+    fun startReceiveHostSession() {
+        networkMonitor.refresh()
+        val net = networkStatus.value
+        val ip = net.localIpAddress
+        if (!net.isWifiConnected || ip == null || !LocalNetworkMonitor.isPrivateLanIpv4(ip)) {
+            _receiveState.update {
+                it.copy(errorMessage = "Connect to Wi-Fi or local hotspot before hosting a receive session.")
+            }
+            return
+        }
+        // Stop active send server if running so port 53318 is free
+        if (_sendState.value.secretCode.isNotEmpty()) {
+            cancelActiveSendTransfer()
+        }
+        val (sid, code) = receiveSecurityManager.createNewSession()
+        val currentSettings = settings.value
+        val port = receiveHostServer.startReceiveHost(
+            bindIp = ip,
+            deviceName = currentSettings.deviceName,
+            chunkSizeKb = currentSettings.chunkSizeKb
+        )
+        nsdDiscovery.registerService(currentSettings.deviceName, port, sid, "receive")
+        val url = QrCodeHelper.buildSessionUrl(ip, port, code, sid, mode = "receive")
+        val qr = QrCodeHelper.generateQrBitmap(url)
+        _receiveState.update {
+            it.copy(
+                errorMessage = null,
+                receiveHost = ReceiveHostUiState(
+                    active = true,
+                    secretCode = code,
+                    localUrl = url,
+                    qrBitmap = qr,
+                    remainingExpirySec = receiveSecurityManager.remainingExpirySeconds()
+                )
+            )
+        }
+        receiveHostExpiryJob?.cancel()
+        receiveHostExpiryJob = viewModelScope.launch {
+            while (isActive) {
+                val rem = receiveSecurityManager.remainingExpirySeconds()
+                _receiveState.update { st ->
+                    st.copy(receiveHost = st.receiveHost.copy(remainingExpirySec = rem))
+                }
+                if (rem <= 0L) {
+                    stopReceiveHostSession()
+                    break
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    fun approveReceiveHostPeer(peerId: String) {
+        val approved = receiveSecurityManager.approvePeer(peerId) ?: return
+        _receiveState.update { st ->
+            st.copy(
+                receiveHost = st.receiveHost.copy(
+                    pendingPeers = st.receiveHost.pendingPeers.filterNot { it.peerId == peerId },
+                    approvedPeerName = approved.peerName
+                ),
+                progress = st.progress.copy(
+                    phase = SessionPhase.APPROVAL_PENDING,
+                    statusMessage = "Approved ${approved.peerName}. Waiting for file upload..."
+                )
+            )
+        }
+    }
+
+    fun denyReceiveHostPeer(peerId: String) {
+        receiveSecurityManager.rejectPeer(peerId)
+        _receiveState.update { st ->
+            st.copy(
+                receiveHost = st.receiveHost.copy(
+                    pendingPeers = st.receiveHost.pendingPeers.filterNot { it.peerId == peerId }
+                )
+            )
+        }
+    }
+
+    fun stopReceiveHostSession() {
+        receiveHostExpiryJob?.cancel()
+        receiveHostExpiryJob = null
+        receiveHostServer.stop()
+        receiveSecurityManager.clearSession()
+        nsdDiscovery.unregisterService()
+        TransferForegroundService.stop(appContext)
+        _receiveState.update { st ->
+            st.copy(receiveHost = ReceiveHostUiState())
+        }
+    }
+
+    private fun handleReceiveHostProgress(
+        phase: SessionPhase,
+        done: Long,
+        total: Long,
+        speed: Long,
+        msg: String
+    ) {
+        val eta = if (speed > 0L && total > done) (total - done) / speed else null
+        _receiveState.update { st ->
+            st.copy(
+                progress = st.progress.copy(
+                    phase = phase,
+                    bytesTransferred = done,
+                    totalBytes = total,
+                    speedBytesPerSec = speed,
+                    etaSeconds = eta,
+                    statusMessage = msg
+                )
+            )
+        }
+        if (settings.value.notificationsEnabled && phase == SessionPhase.TRANSFERRING) {
+            val pct = if (total > 0) ((done * 100) / total).toInt() else 0
+            TransferForegroundService.updateProgress(
+                appContext,
+                "DropLink Receiving",
+                "$msg · ${LocalFileHelper.formatSpeed(speed)}",
+                pct,
+                indeterminate = false
+            )
+        } else if (phase == SessionPhase.COMPLETED) {
+            TransferForegroundService.stop(appContext)
+            playFeedbackChime()
+        } else if (phase == SessionPhase.CANCELLED || phase == SessionPhase.FAILED) {
+            TransferForegroundService.stop(appContext)
+        }
     }
 
     // --- Settings & History ---
@@ -731,9 +931,11 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         expiryTimerJob?.cancel()
+        receiveHostExpiryJob?.cancel()
         receiverPollJob?.cancel()
         receiverDownloadJob?.cancel()
         transferServer.stop()
+        receiveHostServer.stop()
         nsdDiscovery.unregisterService()
         nsdDiscovery.stopDiscovery()
         networkMonitor.stopMonitoring()

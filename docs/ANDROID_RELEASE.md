@@ -4,26 +4,31 @@
 
 - **JDK:** OpenJDK 21
 - **Android SDK:** `compileSdk = 36` (minor 1), `targetSdk = 36`, `minSdk = 24`
-- **Gradle:** 9.3.1 (`gradle/wrapper/gradle-wrapper.properties` targets `gradle-9.3.1-bin.zip`; invoke system `gradle` in environments without a wrapper script, or run `gradle wrapper --gradle-version 9.3.1` online to generate `gradlew`)
+- **Gradle:** 9.3.1 (`./gradlew` wrapper committed with `gradle/wrapper/gradle-wrapper.jar` & `gradle-wrapper.properties`)
 - **Application ID:** `com.aistudio.droplink.kxmrva` (namespace `com.example`)
+- **Signing Configuration:** Debug builds use AGP's standard automatically generated `debug` signing configuration (`signingConfigs.getByName("debug")`) so clean checkouts and CI runners build without a committed `debug.keystore`. Release builds use the separate `release` signing config driven exclusively by environment variables (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`).
 
 ## 2. Debug APK & Unit Tests
 
-Run targeted JVM unit tests (offline-safe, includes `LocalTransferServer` real socket tests):
+Run targeted JVM unit tests (offline-safe, includes `LocalTransferServer` download & upload socket tests):
 
 ```bash
+./gradlew :app:testDebugUnitTest --tests "com.example.DropLinkUnitTest"
+# or using system gradle:
 gradle :app:testDebugUnitTest --tests "com.example.DropLinkUnitTest"
 ```
 
 Run the full unit test suite (requires internet on first run for Robolectric SDK 36 artifact caching):
 
 ```bash
-gradle :app:testDebugUnitTest
+./gradlew :app:testDebugUnitTest
 ```
 
 Build the debug APK:
 
 ```bash
+./gradlew :app:assembleDebug
+# or:
 gradle :app:assembleDebug
 ```
 

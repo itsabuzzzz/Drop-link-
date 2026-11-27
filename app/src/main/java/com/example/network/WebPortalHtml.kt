@@ -14,12 +14,14 @@ object WebPortalHtml {
         }
     """.trimIndent()
 
-    fun buildHtml(deviceName: String): String {
+    fun buildHtml(deviceName: String, mode: String = "send"): String {
         val escapedName = deviceName
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
             .replace("\"", "&quot;")
+        val safeMode = if (mode == "receive") "receive" else "send"
+        val roleLabel = if (safeMode == "receive") "Receiver Host" else "Sender"
         return """
 <!DOCTYPE html>
 <html lang="en">
@@ -36,10 +38,9 @@ object WebPortalHtml {
       --bg1: #F7F9FC;
       --bg2: #EDF3FB;
       --bg3: #E3EEFF;
-      --glass: rgba(255, 255, 255, 0.78);
-      --border: rgba(201, 221, 248, 0.75);
+      --glass: rgba(255, 255, 255, 0.80);
+      --border: rgba(201, 221, 248, 0.78);
       --accent: #0A84FF;
-      --accent-soft: #EAF4FF;
       --ink: #0F172A;
       --muted: #475569;
       --ok: #10B981;
@@ -57,9 +58,7 @@ object WebPortalHtml {
       padding: 20px 16px 40px;
     }
     .shell { width: 100%; max-width: 520px; }
-    .header {
-      display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;
-    }
+    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
     .brand { display: flex; align-items: center; gap: 10px; }
     .logo {
       width: 38px; height: 38px; border-radius: 12px;
@@ -90,6 +89,7 @@ object WebPortalHtml {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       color: var(--ink); outline: none; margin-bottom: 14px;
     }
+    input[type="file"] { width: 100%; margin-bottom: 12px; }
     input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(10,132,255,0.16); }
     .btn {
       width: 100%; min-height: 48px; padding: 13px 18px;
@@ -120,6 +120,7 @@ object WebPortalHtml {
     .notice {
       font-size: 12.5px; color: var(--muted); padding: 10px 12px;
       border-radius: 14px; background: rgba(255,255,255,0.65); border: 1px solid var(--border);
+      margin-bottom: 10px;
     }
     .err-box {
       padding: 12px 14px; border-radius: 16px; background: rgba(239,68,68,0.1);
@@ -127,6 +128,8 @@ object WebPortalHtml {
       display: none;
     }
     .hidden { display: none; }
+    .support { text-align:center; font-size:12.5px; color:var(--muted); margin-top:8px; }
+    .support a { color:var(--accent); text-decoration:none; font-weight:600; }
   </style>
 </head>
 <body>
@@ -136,7 +139,7 @@ object WebPortalHtml {
         <div class="logo">⇅</div>
         <div>
           <div class="title">DropLink</div>
-          <div style="font-size:12px;color:var(--muted)">Sender: $escapedName</div>
+          <div style="font-size:12px;color:var(--muted)">$roleLabel: $escapedName</div>
         </div>
       </div>
       <div class="pill"><span class="dot"></span>Same Wi-Fi Only</div>
@@ -146,14 +149,14 @@ object WebPortalHtml {
 
     <div id="authCard" class="card">
       <h2>Enter 6-Digit Transfer Code</h2>
-      <p>Local Wi-Fi session expires in 10 minutes. Sender must also approve your request.</p>
+      <p>Local Wi-Fi session expires in 10 minutes. Host must approve your pairing request.</p>
       <input id="codeInput" type="tel" maxlength="6" inputmode="numeric" placeholder="000000" />
       <button id="connectBtn" class="btn btn-primary" onclick="verifyCode()">Connect &amp; Verify</button>
     </div>
 
     <div id="waitCard" class="card hidden">
-      <h2>Waiting for Sender Approval</h2>
-      <p>Ask the sender on $escapedName to tap Approve.</p>
+      <h2>Waiting for Approval</h2>
+      <p>Ask the host on $escapedName to tap Approve.</p>
     </div>
 
     <div id="receiveCard" class="card hidden">
@@ -174,14 +177,34 @@ object WebPortalHtml {
       </div>
     </div>
 
+    <div id="uploadCard" class="card hidden">
+      <h2>Send Files to $escapedName</h2>
+      <p>Select files from this device to upload directly over local Wi-Fi.</p>
+      <input id="uploadInput" type="file" multiple />
+      <div id="uploadFileList"></div>
+      <button id="uploadStartBtn" class="btn btn-primary" onclick="startUpload()">Send Selected Files</button>
+      <div id="ulProgressBox" class="hidden" style="margin-top:14px">
+        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600">
+          <span id="ulStatus">Preparing...</span>
+          <span id="ulPercent">0%</span>
+        </div>
+        <div class="progress-wrap"><div id="ulBar" class="progress-bar"></div></div>
+        <div id="ulStats" style="font-size:12px;color:var(--muted)"></div>
+      </div>
+    </div>
+
     <div class="notice">
-      <strong>Local Wi-Fi Notice:</strong> Keep this browser tab open during transfer. On iPhone Safari, switching apps or locking the screen pauses browser transfers. Note: Browser downloads buffer in memory unless File System Access streaming is available; very large multi-GB files work best on the native Android app or desktop Chrome/Edge.
+      <strong>Local Wi-Fi Notice:</strong> Keep this browser tab open during transfer. On iPhone Safari, switching apps or locking the screen pauses browser transfers.
+    </div>
+    <div class="support">
+      Need help? <a href="mailto:hello.ahmad.digital@gmail.com">hello.ahmad.digital@gmail.com</a>
     </div>
   </div>
 
 <script>
 let authToken = null;
 let sessionFiles = [];
+const hostMode = '$safeMode';
 
 function showError(msg) {
   const b = document.getElementById('errBox');
@@ -202,6 +225,69 @@ function detectPlatform() {
   if (/Windows/i.test(ua)) return 'Windows Browser';
   if (/Android/i.test(ua)) return 'Android Browser';
   return 'Web Browser';
+}
+
+// Compact incremental SHA-256 for plain HTTP LAN contexts where crypto.subtle is unavailable
+const SHA_K = new Uint32Array([
+  0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+]);
+function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+class Sha256Inc {
+  constructor() {
+    this.h = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+    this.blk = new Uint8Array(64);
+    this.w = new Uint32Array(64);
+    this.off = 0; this.len = 0;
+  }
+  update(chunk) {
+    let i = 0; this.len += chunk.length;
+    while (i < chunk.length) {
+      const take = Math.min(64 - this.off, chunk.length - i);
+      this.blk.set(chunk.subarray(i, i + take), this.off);
+      this.off += take; i += take;
+      if (this.off === 64) { this.compress(); this.off = 0; }
+    }
+    return this;
+  }
+  compress() {
+    const dv = new DataView(this.blk.buffer, this.blk.byteOffset, 64);
+    for (let i = 0; i < 16; i++) this.w[i] = dv.getUint32(i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(this.w[i-15],7)^rotr(this.w[i-15],18)^(this.w[i-15]>>>3);
+      const s1 = rotr(this.w[i-2],17)^rotr(this.w[i-2],19)^(this.w[i-2]>>>10);
+      this.w[i] = (this.w[i-16]+s0+this.w[i-7]+s1)>>>0;
+    }
+    let [a,b,c,d,e,f,g,h] = this.h;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e,6)^rotr(e,11)^rotr(e,25);
+      const ch = (e&f)^(~e&g);
+      const t1 = (h+S1+ch+SHA_K[i]+this.w[i])>>>0;
+      const S0 = rotr(a,2)^rotr(a,13)^rotr(a,22);
+      const maj = (a&b)^(a&c)^(b&c);
+      const t2 = (S0+maj)>>>0;
+      h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+    }
+    this.h[0]=(this.h[0]+a)>>>0; this.h[1]=(this.h[1]+b)>>>0; this.h[2]=(this.h[2]+c)>>>0; this.h[3]=(this.h[3]+d)>>>0;
+    this.h[4]=(this.h[4]+e)>>>0; this.h[5]=(this.h[5]+f)>>>0; this.h[6]=(this.h[6]+g)>>>0; this.h[7]=(this.h[7]+h)>>>0;
+  }
+  hex() {
+    const bits = this.len * 8;
+    this.blk[this.off++] = 0x80;
+    if (this.off > 56) { this.blk.fill(0, this.off, 64); this.compress(); this.off = 0; }
+    this.blk.fill(0, this.off, 56);
+    const dv = new DataView(this.blk.buffer, this.blk.byteOffset, 64);
+    dv.setUint32(56, Math.floor(bits / 0x100000000), false);
+    dv.setUint32(60, bits >>> 0, false);
+    this.compress();
+    return Array.from(this.h).map(v => v.toString(16).padStart(8, '0')).join('');
+  }
 }
 
 window.addEventListener('DOMContentLoaded', () => {
@@ -252,14 +338,18 @@ async function pollSession() {
     if (!res.ok) { showError(data.error || 'Session closed.'); return; }
     if (data.status === 'rejected' || data.status === 'cancelled' || data.status === 'expired') {
       document.getElementById('waitCard').classList.add('hidden');
-      showError('Transfer was ' + data.status + ' by sender.');
+      showError('Transfer was ' + data.status + ' by host.');
       return;
     }
     if (!data.approved) { setTimeout(pollSession, 900); return; }
     document.getElementById('waitCard').classList.add('hidden');
-    sessionFiles = data.files || [];
-    renderIncomingFiles();
-    document.getElementById('receiveCard').classList.remove('hidden');
+    if (hostMode === 'receive') {
+      document.getElementById('uploadCard').classList.remove('hidden');
+    } else {
+      sessionFiles = data.files || [];
+      renderIncomingFiles();
+      document.getElementById('receiveCard').classList.remove('hidden');
+    }
   } catch (e) {
     setTimeout(pollSession, 1400);
   }
@@ -273,9 +363,11 @@ function renderIncomingFiles() {
     total += f.sizeBytes;
     const row = document.createElement('div');
     row.className = 'file-row';
-    row.innerHTML = '<div><div class="file-name"></div><div class="file-meta"></div></div>';
-    row.querySelector('.file-name').textContent = f.name;
-    row.querySelector('.file-meta').textContent = fmtBytes(f.sizeBytes) + ' · ' + (f.mimeType || 'file');
+    const wrap = document.createElement('div');
+    const nameEl = document.createElement('div'); nameEl.className = 'file-name'; nameEl.textContent = f.name;
+    const metaEl = document.createElement('div'); metaEl.className = 'file-meta'; metaEl.textContent = fmtBytes(f.sizeBytes) + ' · ' + (f.mimeType || 'file');
+    wrap.append(nameEl, metaEl);
+    row.appendChild(wrap);
     list.appendChild(row);
   });
   document.getElementById('sessionMeta').textContent = sessionFiles.length + ' file(s) · ' + fmtBytes(total) + ' total';
@@ -312,12 +404,14 @@ async function acceptAndDownload() {
 
     const reader = res.body ? res.body.getReader() : null;
     const chunks = [];
+    const hasher = new Sha256Inc();
     let fileBytes = 0;
     if (reader) {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         chunks.push(value);
+        hasher.update(value);
         fileBytes += value.byteLength;
         const pct = totalBytes > 0 ? Math.min(100, Math.round(((downloadedTotal + fileBytes) / totalBytes) * 100)) : 100;
         const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
@@ -327,24 +421,15 @@ async function acceptAndDownload() {
         document.getElementById('dlStats').textContent = fmtBytes(downloadedTotal + fileBytes) + ' / ' + fmtBytes(totalBytes) + ' · ' + fmtBytes(speed) + '/s';
       }
     } else {
-      const blobFallback = await res.blob();
-      chunks.push(blobFallback);
-      fileBytes = blobFallback.size;
+      const buf = new Uint8Array(await res.arrayBuffer());
+      chunks.push(buf); hasher.update(buf); fileBytes = buf.byteLength;
     }
-    if (fileBytes !== f.sizeBytes) {
-      showError('Incomplete file size for ' + f.name);
+    if (fileBytes !== f.sizeBytes) { showError('Incomplete file size for ' + f.name); return; }
+    if (f.sha256 && hasher.hex().toLowerCase() !== f.sha256.toLowerCase()) {
+      showError('SHA-256 integrity mismatch for ' + f.name);
       return;
     }
     const blob = new Blob(chunks, { type: f.mimeType || 'application/octet-stream' });
-    if (window.crypto && window.crypto.subtle && f.sha256) {
-      const buf = await blob.arrayBuffer();
-      const digest = await window.crypto.subtle.digest('SHA-256', buf);
-      const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
-      if (hex.toLowerCase() !== f.sha256.toLowerCase()) {
-        showError('SHA-256 integrity mismatch for ' + f.name);
-        return;
-      }
-    }
     downloadedTotal += fileBytes;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -360,6 +445,86 @@ async function acceptAndDownload() {
   document.getElementById('dlBar').style.width = '100%';
   document.getElementById('dlPercent').textContent = '100%';
   document.getElementById('dlStatus').textContent = 'Transfer Complete';
+}
+
+async function computeFileSha(file) {
+  const h = new Sha256Inc();
+  const chunk = 262144;
+  for (let off = 0; off < file.size; off += chunk) {
+    const ab = await file.slice(off, Math.min(file.size, off + chunk)).arrayBuffer();
+    h.update(new Uint8Array(ab));
+  }
+  return h.hex();
+}
+
+async function startUpload() {
+  showError('');
+  const inputEl = document.getElementById('uploadInput');
+  const files = Array.from(inputEl.files || []);
+  if (!files.length) { showError('Select at least one file first.'); return; }
+  document.getElementById('uploadStartBtn').disabled = true;
+  document.getElementById('ulProgressBox').classList.remove('hidden');
+  document.getElementById('ulStatus').textContent = 'Computing SHA-256 checksums...';
+
+  const manifest = [];
+  for (const f of files) {
+    const sha = await computeFileSha(f);
+    manifest.push({ name: f.name, sizeBytes: f.size, mimeType: f.type || 'application/octet-stream', sha256: sha });
+  }
+  const initRes = await fetch('/api/v1/upload/init', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ protocolVersion: '1.0', files: manifest })
+  });
+  const initJson = await initRes.json().catch(() => ({}));
+  if (!initRes.ok) { showError(initJson.error || 'Upload init rejected.'); return; }
+
+  const totalBytes = files.reduce((a, f) => a + f.size, 0);
+  let uploadedTotal = 0;
+  const startTime = Date.now();
+  const chunkBytes = 262144;
+
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    document.getElementById('ulStatus').textContent = 'Sending ' + f.name;
+    for (let off = 0; off < f.size; off += chunkBytes) {
+      const slice = new Uint8Array(await f.slice(off, Math.min(f.size, off + chunkBytes)).arrayBuffer());
+      const chunkRes = await fetch('/api/v1/upload/chunk/' + i, {
+        method: 'POST',
+        headers: {
+          'Authorization': 'Bearer ' + authToken,
+          'Content-Type': 'application/octet-stream',
+          'X-Upload-Offset': String(off)
+        },
+        body: slice
+      });
+      if (!chunkRes.ok) {
+        const cj = await chunkRes.json().catch(() => ({}));
+        showError(cj.error || 'Chunk upload failed.');
+        return;
+      }
+      uploadedTotal += slice.byteLength;
+      const pct = totalBytes > 0 ? Math.min(100, Math.round((uploadedTotal / totalBytes) * 100)) : 100;
+      const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
+      const speed = Math.round(uploadedTotal / elapsed);
+      document.getElementById('ulBar').style.width = pct + '%';
+      document.getElementById('ulPercent').textContent = pct + '%';
+      document.getElementById('ulStats').textContent = fmtBytes(uploadedTotal) + ' / ' + fmtBytes(totalBytes) + ' · ' + fmtBytes(speed) + '/s';
+    }
+    const finRes = await fetch('/api/v1/upload/finish/' + i, {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sha256: manifest[i].sha256 })
+    });
+    const finJson = await finRes.json().catch(() => ({}));
+    if (!finRes.ok || !finJson.verified) {
+      showError(finJson.error || 'Receiver SHA-256 verification failed.');
+      return;
+    }
+  }
+  document.getElementById('ulBar').style.width = '100%';
+  document.getElementById('ulPercent').textContent = '100%';
+  document.getElementById('ulStatus').textContent = 'All Files Verified & Saved';
 }
 </script>
 </body>

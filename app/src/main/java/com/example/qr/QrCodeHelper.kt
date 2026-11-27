@@ -12,9 +12,16 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 object QrCodeHelper {
 
-    fun buildSessionUrl(host: String, port: Int, code: String, sessionId: String = ""): String {
+    fun buildSessionUrl(
+        host: String,
+        port: Int,
+        code: String,
+        sessionId: String = "",
+        mode: String = "send"
+    ): String {
         val sidPart = if (sessionId.isNotBlank()) "&sid=${sessionId.take(12)}" else ""
-        return "http://$host:$port/?v=1$sidPart&code=$code"
+        val modePart = if (mode == "receive") "&mode=receive" else ""
+        return "http://$host:$port/?v=1$modePart$sidPart&code=$code"
     }
 
     fun generateQrBitmap(content: String, sizePx: Int = 640): Bitmap {
