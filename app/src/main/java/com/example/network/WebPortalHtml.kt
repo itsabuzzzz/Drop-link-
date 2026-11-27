@@ -14,13 +14,12 @@ object WebPortalHtml {
         }
     """.trimIndent()
 
-    fun buildHtml(deviceName: String, mode: String): String {
+    fun buildHtml(deviceName: String): String {
         val escapedName = deviceName
             .replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
             .replace("\"", "&quot;")
-        val isUploadMode = mode == "receive_web"
         return """
 <!DOCTYPE html>
 <html lang="en">
@@ -44,7 +43,6 @@ object WebPortalHtml {
       --ink: #0F172A;
       --muted: #475569;
       --ok: #10B981;
-      --warn: #F59E0B;
       --err: #EF4444;
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -60,10 +58,7 @@ object WebPortalHtml {
     }
     .shell { width: 100%; max-width: 520px; }
     .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 16px;
+      display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px;
     }
     .brand { display: flex; align-items: center; gap: 10px; }
     .logo {
@@ -81,41 +76,34 @@ object WebPortalHtml {
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
     .card {
-      background: var(--glass);
-      border: 1px solid var(--border);
-      border-radius: 26px;
-      padding: 20px;
+      background: var(--glass); border: 1px solid var(--border);
+      border-radius: 26px; padding: 20px;
       box-shadow: 0 12px 32px rgba(11, 59, 140, 0.08);
       margin-bottom: 14px;
     }
-    @supports (backdrop-filter: blur(12px)) {
-      .card, .pill { backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
-    }
     h2 { margin: 0 0 6px; font-size: 18px; letter-spacing: -0.2px; }
     p { margin: 0 0 14px; font-size: 14px; color: var(--muted); line-height: 1.45; }
-    .code-row { display: flex; gap: 8px; margin-bottom: 14px; }
-    input[type="text"], input[type="tel"] {
+    input[type="tel"] {
       width: 100%; padding: 14px 16px; border-radius: 18px;
-      border: 1px solid var(--border); background: rgba(255,255,255,0.9);
-      font-size: 20px; font-weight: 700; letter-spacing: 6px; text-align: center;
+      border: 1px solid var(--border); background: rgba(255,255,255,0.92);
+      font-size: 22px; font-weight: 700; letter-spacing: 6px; text-align: center;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      color: var(--ink); outline: none;
+      color: var(--ink); outline: none; margin-bottom: 14px;
     }
     input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(10,132,255,0.16); }
     .btn {
       width: 100%; min-height: 48px; padding: 13px 18px;
       border-radius: 18px; border: none; font-size: 15px; font-weight: 600;
-      cursor: pointer; transition: transform .12s ease, opacity .12s ease;
+      cursor: pointer; transition: transform .12s ease;
     }
     .btn:active { transform: scale(0.98); }
     .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 8px 20px rgba(10,132,255,0.24); }
-    .btn-secondary { background: var(--accent-soft); color: var(--accent); }
     .btn-danger { background: rgba(239,68,68,0.12); color: var(--err); }
     .btn-row { display: flex; gap: 10px; }
     .file-row {
       display: flex; align-items: center; justify-content: space-between;
       gap: 10px; padding: 12px 14px; border-radius: 18px;
-      background: rgba(255,255,255,0.75); border: 1px solid var(--border);
+      background: rgba(255,255,255,0.78); border: 1px solid var(--border);
       margin-bottom: 8px;
     }
     .file-name { font-size: 14px; font-weight: 600; word-break: break-word; }
@@ -129,15 +117,9 @@ object WebPortalHtml {
       background: linear-gradient(90deg, #3898FF, #0A84FF);
       transition: width .15s linear;
     }
-    .drop-zone {
-      border: 2px dashed rgba(10,132,255,0.38); border-radius: 22px;
-      padding: 24px 16px; text-align: center; background: rgba(234,244,255,0.45);
-      cursor: pointer; margin-bottom: 12px;
-    }
-    .drop-zone.drag { border-color: var(--accent); background: rgba(10,132,255,0.14); }
     .notice {
       font-size: 12.5px; color: var(--muted); padding: 10px 12px;
-      border-radius: 14px; background: rgba(255,255,255,0.62); border: 1px solid var(--border);
+      border-radius: 14px; background: rgba(255,255,255,0.65); border: 1px solid var(--border);
     }
     .err-box {
       padding: 12px 14px; border-radius: 16px; background: rgba(239,68,68,0.1);
@@ -154,7 +136,7 @@ object WebPortalHtml {
         <div class="logo">⇅</div>
         <div>
           <div class="title">DropLink</div>
-          <div style="font-size:12px;color:var(--muted)">Connected to $escapedName</div>
+          <div style="font-size:12px;color:var(--muted)">Sender: $escapedName</div>
         </div>
       </div>
       <div class="pill"><span class="dot"></span>Same Wi-Fi Only</div>
@@ -163,17 +145,15 @@ object WebPortalHtml {
     <div id="errBox" class="err-box"></div>
 
     <div id="authCard" class="card">
-      <h2>${if (isUploadMode) "Send Files to $escapedName" else "Enter 6-Digit Transfer Code"}</h2>
-      <p>Local Wi-Fi session expires in 10 minutes. ${if (isUploadMode) "Verify code to upload directly over local Wi-Fi." else "Verify code to preview and receive files."}</p>
-      <div class="code-row">
-        <input id="codeInput" type="tel" maxlength="6" inputmode="numeric" placeholder="000000" />
-      </div>
+      <h2>Enter 6-Digit Transfer Code</h2>
+      <p>Local Wi-Fi session expires in 10 minutes. Sender must also approve your request.</p>
+      <input id="codeInput" type="tel" maxlength="6" inputmode="numeric" placeholder="000000" />
       <button id="connectBtn" class="btn btn-primary" onclick="verifyCode()">Connect &amp; Verify</button>
     </div>
 
     <div id="waitCard" class="card hidden">
-      <h2>Waiting for Approval</h2>
-      <p id="waitText">Ask the sender on $escapedName to approve this connection.</p>
+      <h2>Waiting for Sender Approval</h2>
+      <p>Ask the sender on $escapedName to tap Approve.</p>
     </div>
 
     <div id="receiveCard" class="card hidden">
@@ -194,37 +174,14 @@ object WebPortalHtml {
       </div>
     </div>
 
-    <div id="uploadCard" class="card hidden">
-      <h2>Select Files to Send</h2>
-      <p>Files stream in chunks directly to $escapedName over your local Wi-Fi.</p>
-      <div id="dropZone" class="drop-zone" onclick="document.getElementById('filePicker').click()">
-        <strong>Tap to choose files</strong><br/>
-        <span style="font-size:12.5px;color:var(--muted)">Or drag &amp; drop files here on desktop</span>
-      </div>
-      <input id="filePicker" type="file" multiple class="hidden" onchange="onFilesPicked(this.files)" />
-      <div id="upFileList"></div>
-      <button id="uploadBtn" class="btn btn-primary hidden" onclick="startChunkedUpload()">Send Selected Files</button>
-      <div id="upProgressBox" class="hidden" style="margin-top:14px">
-        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600">
-          <span id="upStatus">Uploading...</span>
-          <span id="upPercent">0%</span>
-        </div>
-        <div class="progress-wrap"><div id="upBar" class="progress-bar"></div></div>
-        <div id="upStats" style="font-size:12px;color:var(--muted)"></div>
-      </div>
-    </div>
-
-    <div class="notice" id="platformNotice">
-      <strong>Local Wi-Fi Notice:</strong> Keep this browser tab open during transfer. On iPhone Safari, switching apps or locking the screen pauses browser network connections.
+    <div class="notice">
+      <strong>Local Wi-Fi Notice:</strong> Keep this browser tab open during transfer. On iPhone Safari, switching apps or locking the screen pauses browser transfers. Note: Browser downloads buffer in memory unless File System Access streaming is available; very large multi-GB files work best on the native Android app or desktop Chrome/Edge.
     </div>
   </div>
 
 <script>
-const MODE = "$mode";
 let authToken = null;
 let sessionFiles = [];
-let pickedFiles = [];
-let pollTimer = null;
 
 function showError(msg) {
   const b = document.getElementById('errBox');
@@ -250,18 +207,12 @@ function detectPlatform() {
 window.addEventListener('DOMContentLoaded', () => {
   const params = new URLSearchParams(window.location.search);
   const c = params.get('code');
+  if (window.history && window.history.replaceState && window.location.search) {
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
   if (c && /^\d{6}$/.test(c)) {
     document.getElementById('codeInput').value = c;
     verifyCode();
-  }
-  const dz = document.getElementById('dropZone');
-  if (dz) {
-    dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
-    dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
-    dz.addEventListener('drop', e => {
-      e.preventDefault(); dz.classList.remove('drag');
-      if (e.dataTransfer.files && e.dataTransfer.files.length) onFilesPicked(e.dataTransfer.files);
-    });
   }
 });
 
@@ -272,10 +223,10 @@ async function verifyCode() {
   const btn = document.getElementById('connectBtn');
   btn.disabled = true; btn.textContent = 'Verifying...';
   try {
-    const res = await fetch('/api/auth', {
+    const res = await fetch('/api/v1/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, peerName: detectPlatform(), peerPlatform: detectPlatform() })
+      body: JSON.stringify({ protocolVersion: '1.0', code, peerName: detectPlatform(), peerPlatform: detectPlatform() })
     });
     const data = await res.json();
     if (!res.ok) {
@@ -296,31 +247,21 @@ async function verifyCode() {
 async function pollSession() {
   if (!authToken) return;
   try {
-    const res = await fetch('/api/session', { headers: { 'Authorization': 'Bearer ' + authToken } });
+    const res = await fetch('/api/v1/session', { headers: { 'Authorization': 'Bearer ' + authToken } });
     const data = await res.json();
-    if (!res.ok) {
-      showError(data.error || 'Session closed.');
-      return;
-    }
+    if (!res.ok) { showError(data.error || 'Session closed.'); return; }
     if (data.status === 'rejected' || data.status === 'cancelled' || data.status === 'expired') {
       document.getElementById('waitCard').classList.add('hidden');
       showError('Transfer was ' + data.status + ' by sender.');
       return;
     }
-    if (!data.approved) {
-      pollTimer = setTimeout(pollSession, 900);
-      return;
-    }
+    if (!data.approved) { setTimeout(pollSession, 900); return; }
     document.getElementById('waitCard').classList.add('hidden');
-    if (MODE === 'receive_web') {
-      document.getElementById('uploadCard').classList.remove('hidden');
-    } else {
-      sessionFiles = data.files || [];
-      renderIncomingFiles();
-      document.getElementById('receiveCard').classList.remove('hidden');
-    }
+    sessionFiles = data.files || [];
+    renderIncomingFiles();
+    document.getElementById('receiveCard').classList.remove('hidden');
   } catch (e) {
-    pollTimer = setTimeout(pollSession, 1400);
+    setTimeout(pollSession, 1400);
   }
 }
 
@@ -328,7 +269,7 @@ function renderIncomingFiles() {
   const list = document.getElementById('fileList');
   list.innerHTML = '';
   let total = 0;
-  sessionFiles.forEach((f, idx) => {
+  sessionFiles.forEach(f => {
     total += f.sizeBytes;
     const row = document.createElement('div');
     row.className = 'file-row';
@@ -341,7 +282,7 @@ function renderIncomingFiles() {
 }
 
 async function rejectTransfer() {
-  await fetch('/api/receiver-action', {
+  await fetch('/api/v1/receiver-action', {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'reject' })
@@ -353,7 +294,7 @@ async function rejectTransfer() {
 async function acceptAndDownload() {
   document.getElementById('decisionRow').classList.add('hidden');
   document.getElementById('dlProgressBox').classList.remove('hidden');
-  await fetch('/api/receiver-action', {
+  await fetch('/api/v1/receiver-action', {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'accept' })
@@ -366,7 +307,7 @@ async function acceptAndDownload() {
   for (let i = 0; i < sessionFiles.length; i++) {
     const f = sessionFiles[i];
     document.getElementById('dlStatus').textContent = 'Downloading ' + f.name;
-    const res = await fetch('/api/file/' + i, { headers: { 'Authorization': 'Bearer ' + authToken } });
+    const res = await fetch('/api/v1/file/' + i, { headers: { 'Authorization': 'Bearer ' + authToken } });
     if (!res.ok) { showError('Download failed for ' + f.name); return; }
 
     const reader = res.body ? res.body.getReader() : null;
@@ -390,104 +331,35 @@ async function acceptAndDownload() {
       chunks.push(blobFallback);
       fileBytes = blobFallback.size;
     }
-    downloadedTotal += fileBytes;
+    if (fileBytes !== f.sizeBytes) {
+      showError('Incomplete file size for ' + f.name);
+      return;
+    }
     const blob = new Blob(chunks, { type: f.mimeType || 'application/octet-stream' });
+    if (window.crypto && window.crypto.subtle && f.sha256) {
+      const buf = await blob.arrayBuffer();
+      const digest = await window.crypto.subtle.digest('SHA-256', buf);
+      const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+      if (hex.toLowerCase() !== f.sha256.toLowerCase()) {
+        showError('SHA-256 integrity mismatch for ' + f.name);
+        return;
+      }
+    }
+    downloadedTotal += fileBytes;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = f.name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
-  await fetch('/api/receiver-action', {
+  await fetch('/api/v1/receiver-action', {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'complete' })
   });
   document.getElementById('dlBar').style.width = '100%';
   document.getElementById('dlPercent').textContent = '100%';
-  document.getElementById('dlStatus').textContent = 'Transfer Complete & Verified';
-}
-
-function onFilesPicked(files) {
-  pickedFiles = Array.from(files);
-  const list = document.getElementById('upFileList');
-  list.innerHTML = '';
-  pickedFiles.forEach(f => {
-    const row = document.createElement('div');
-    row.className = 'file-row';
-    row.innerHTML = '<div><div class="file-name"></div><div class="file-meta"></div></div>';
-    row.querySelector('.file-name').textContent = f.name;
-    row.querySelector('.file-meta').textContent = fmtBytes(f.size);
-    list.appendChild(row);
-  });
-  document.getElementById('uploadBtn').classList.toggle('hidden', pickedFiles.length === 0);
-}
-
-async function startChunkedUpload() {
-  if (!pickedFiles.length || !authToken) return;
-  showError('');
-  document.getElementById('uploadBtn').disabled = true;
-  document.getElementById('upProgressBox').classList.remove('hidden');
-
-  const meta = pickedFiles.map(f => ({ name: f.name, sizeBytes: f.size, mimeType: f.type || 'application/octet-stream' }));
-  const initRes = await fetch('/api/upload/init', {
-    method: 'POST',
-    headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ files: meta })
-  });
-  if (!initRes.ok) {
-    const err = await initRes.json().catch(() => ({}));
-    showError(err.error || 'Could not start upload.');
-    document.getElementById('uploadBtn').disabled = false;
-    return;
-  }
-
-  const totalBytes = pickedFiles.reduce((a, f) => a + f.size, 0);
-  let sentTotal = 0;
-  const startTime = Date.now();
-  const CHUNK_SIZE = 256 * 1024;
-
-  for (let i = 0; i < pickedFiles.length; i++) {
-    const file = pickedFiles[i];
-    document.getElementById('upStatus').textContent = 'Sending ' + file.name;
-    let offset = 0;
-    while (offset < file.size || (file.size === 0 && offset === 0)) {
-      const end = Math.min(file.size, offset + CHUNK_SIZE);
-      const slice = file.slice(offset, end);
-      const res = await fetch('/api/upload/chunk/' + i, {
-        method: 'PUT',
-        headers: {
-          'Authorization': 'Bearer ' + authToken,
-          'X-Chunk-Offset': String(offset),
-          'Content-Type': 'application/octet-stream'
-        },
-        body: slice
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showError(err.error || 'Upload interrupted.');
-        document.getElementById('uploadBtn').disabled = false;
-        return;
-      }
-      const chunkLen = end - offset;
-      offset = end;
-      sentTotal += chunkLen;
-      const pct = totalBytes > 0 ? Math.min(100, Math.round((sentTotal / totalBytes) * 100)) : 100;
-      const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
-      const speed = Math.round(sentTotal / elapsed);
-      document.getElementById('upBar').style.width = pct + '%';
-      document.getElementById('upPercent').textContent = pct + '%';
-      document.getElementById('upStats').textContent = fmtBytes(sentTotal) + ' / ' + fmtBytes(totalBytes) + ' · ' + fmtBytes(speed) + '/s';
-      if (file.size === 0) break;
-    }
-    await fetch('/api/upload/finish/' + i, {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + authToken }
-    });
-  }
-  document.getElementById('upBar').style.width = '100%';
-  document.getElementById('upPercent').textContent = '100%';
-  document.getElementById('upStatus').textContent = 'All Files Sent & Saved on Device';
+  document.getElementById('dlStatus').textContent = 'Transfer Complete';
 }
 </script>
 </body>

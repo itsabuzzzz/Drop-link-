@@ -1,18 +1,12 @@
 package com.example
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.os.PowerManager
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -49,19 +43,6 @@ class MainActivity : ComponentActivity() {
             val sendState by vm.sendState.collectAsStateWithLifecycle()
             val receiveState by vm.receiveState.collectAsStateWithLifecycle()
             val historyRecords by vm.historyRecords.collectAsStateWithLifecycle()
-
-            LaunchedEffect(Unit) {
-                runCatching {
-                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                    if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                        val intent = Intent(
-                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(intent)
-                    }
-                }
-            }
 
             DropLinkTheme(themePreference = settings.themePreference) {
                 LiquidGlassBackground {

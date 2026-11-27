@@ -67,13 +67,7 @@ data class ReceiveUiState(
     val receivedFiles: List<TransferFileItem> = emptyList(),
     val progress: TransferProgressState = TransferProgressState(),
     val errorMessage: String? = null,
-    val isClientIsolationHint: Boolean = false,
-    val browserDropActive: Boolean = false,
-    val browserDropCode: String = "",
-    val browserDropUrl: String = "",
-    val browserDropQr: Bitmap? = null,
-    val browserDropRemainingSec: Long = 0L,
-    val browserPendingPeers: List<PendingPeerRequest> = emptyList()
+    val isClientIsolationHint: Boolean = false
 )
 
 class DropLinkViewModel(application: Application) : AndroidViewModel(application) {
@@ -116,43 +110,17 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         securityManager = securityManager,
         onPeerAuthRequested = { req ->
             playFeedbackChime()
-            if (_receiveState.value.browserDropActive) {
-                _receiveState.update { st ->
-                    st.copy(browserPendingPeers = st.browserPendingPeers + req)
-                }
-            } else {
-                _sendState.update { st ->
-                    st.copy(pendingPeers = st.pendingPeers + req)
-                }
+            _sendState.update { st ->
+                st.copy(pendingPeers = st.pendingPeers + req)
             }
         },
         onTransferStateChanged = { phase, done, total, speed, msg ->
             handleServerTransferProgress(phase, done, total, speed, msg)
-        },
-        onBrowserFileReceived = { item, uri, peerName ->
-            viewModelScope.launch {
-                historyRepo.addRecord(
-                    TransferRecord(
-                        direction = TransferDirection.RECEIVED,
-                        fileName = item.name,
-                        mimeType = item.mimeType,
-                        fileSizeBytes = item.sizeBytes,
-                        localUri = uri.toString(),
-                        peerName = peerName,
-                        sha256 = item.sha256,
-                        verified = item.verified,
-                        status = "Verified",
-                        timestampMs = System.currentTimeMillis()
-                    )
-                )
-            }
-            _receiveState.update { st ->
-                st.copy(receivedFiles = st.receivedFiles + item)
-            }
         }
     )
 
     init {
+        LocalFileHelper.cleanupAllTempParts(appContext)
         networkMonitor.startMonitoring()
         nsdDiscovery.startDiscovery()
         viewModelScope.launch {
@@ -197,7 +165,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         networkMonitor.refresh()
         val net = networkStatus.value
         val ip = net.localIpAddress
-        if (!net.isWifiConnected || ip == null) {
+        if (!net.isWifiConnected || ip == null || !LocalNetworkMonitor.isPrivateLanIpv4(ip)) {
             _sendState.update {
                 it.copy(
                     progress = TransferProgressState(
@@ -209,23 +177,17 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // Stop any conflicting browser drop receive server
-        if (_receiveState.value.browserDropActive) {
-            stopBrowserDropMode()
-        }
-
         val (sessionId, code) = securityManager.createNewSession()
         val currentSettings = settings.value
         val port = transferServer.start(
             bindIp = ip,
             deviceName = currentSettings.deviceName,
-            mode = "send",
             files = files,
             chunkSizeKb = currentSettings.chunkSizeKb
         )
         nsdDiscovery.registerService(currentSettings.deviceName, port, sessionId, "send")
 
-        val shareUrl = QrCodeHelper.buildSessionUrl(ip, port, code)
+        val shareUrl = QrCodeHelper.buildSessionUrl(ip, port, code, sessionId)
         val qrBitmap = QrCodeHelper.generateQrBitmap(shareUrl)
         val totalBytes = files.sumOf { it.sizeBytes }
 
@@ -245,7 +207,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
                 )
             )
         }
-        startExpiryCountdown(isBrowserDrop = false)
+        startExpiryCountdown()
     }
 
     fun approvePeer(peerId: String) {
@@ -328,35 +290,6 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         msg: String
     ) {
         val eta = if (speed > 0L && total > done) (total - done) / speed else null
-        if (_receiveState.value.browserDropActive) {
-            _receiveState.update { st ->
-                st.copy(
-                    progress = st.progress.copy(
-                        phase = phase,
-                        bytesTransferred = done,
-                        totalBytes = total,
-                        speedBytesPerSec = speed,
-                        etaSeconds = eta,
-                        statusMessage = msg
-                    )
-                )
-            }
-            if (settings.value.notificationsEnabled && phase == SessionPhase.TRANSFERRING) {
-                val pct = if (total > 0) ((done * 100) / total).toInt() else 0
-                TransferForegroundService.updateProgress(
-                    appContext,
-                    "DropLink Receiving",
-                    "$msg · ${LocalFileHelper.formatSpeed(speed)}",
-                    pct,
-                    indeterminate = false
-                )
-            } else if (phase == SessionPhase.COMPLETED || phase == SessionPhase.CANCELLED || phase == SessionPhase.FAILED) {
-                TransferForegroundService.stop(appContext)
-                if (phase == SessionPhase.COMPLETED) playFeedbackChime()
-            }
-            return
-        }
-
         _sendState.update { st ->
             st.copy(
                 progress = st.progress.copy(
@@ -406,37 +339,28 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun startExpiryCountdown(isBrowserDrop: Boolean) {
+    private fun startExpiryCountdown() {
         expiryTimerJob?.cancel()
         expiryTimerJob = viewModelScope.launch {
             while (isActive) {
                 val rem = securityManager.remainingExpirySeconds()
-                if (isBrowserDrop) {
-                    _receiveState.update { it.copy(browserDropRemainingSec = rem) }
-                    if (rem <= 0L) {
-                        stopBrowserDropMode()
-                        _receiveState.update { it.copy(errorMessage = "Browser Drop code expired after 10 minutes.") }
-                        break
-                    }
-                } else {
-                    _sendState.update { it.copy(remainingExpirySec = rem) }
-                    if (rem <= 0L) {
-                        val currentPhase = _sendState.value.progress.phase
-                        if (currentPhase == SessionPhase.WAITING_FOR_RECEIVER) {
-                            transferServer.stop()
-                            nsdDiscovery.unregisterService()
-                            securityManager.clearSession()
-                            _sendState.update {
-                                it.copy(
-                                    progress = it.progress.copy(
-                                        phase = SessionPhase.EXPIRED,
-                                        statusMessage = "Transfer code expired after 10 minutes"
-                                    )
+                _sendState.update { it.copy(remainingExpirySec = rem) }
+                if (rem <= 0L) {
+                    val currentPhase = _sendState.value.progress.phase
+                    if (currentPhase == SessionPhase.WAITING_FOR_RECEIVER) {
+                        transferServer.stop()
+                        nsdDiscovery.unregisterService()
+                        securityManager.clearSession()
+                        _sendState.update {
+                            it.copy(
+                                progress = it.progress.copy(
+                                    phase = SessionPhase.EXPIRED,
+                                    statusMessage = "Transfer code expired after 10 minutes"
                                 )
-                            }
+                            )
                         }
-                        break
                     }
+                    break
                 }
                 delay(1000L)
             }
@@ -502,6 +426,12 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         }
         if (host.isEmpty()) {
             _receiveState.update { it.copy(errorMessage = "Select a nearby device, scan QR, or enter sender IP.") }
+            return
+        }
+        if (!LocalNetworkMonitor.isPrivateLanIpv4(host)) {
+            _receiveState.update {
+                it.copy(errorMessage = "Non-local address blocked. DropLink only transfers on the same local Wi-Fi network.")
+            }
             return
         }
         if (code.length != 6) {
@@ -756,11 +686,8 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
             }
         }
         TransferForegroundService.stop(appContext)
-        if (st.browserDropActive) {
-            stopBrowserDropMode()
-        } else {
-            resetReceiveFlow()
-        }
+        LocalFileHelper.cleanupAllTempParts(appContext)
+        resetReceiveFlow()
     }
 
     fun resetReceiveFlow() {
@@ -768,89 +695,8 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         receiverDownloadJob?.cancel()
         rxPauseFlag.set(false)
         rxCancelFlag.set(false)
+        LocalFileHelper.cleanupAllTempParts(appContext)
         _receiveState.update { ReceiveUiState() }
-    }
-
-    // --- Browser Drop (Receive from iPhone Safari / Mac / PC over Wi-Fi) ---
-
-    fun startBrowserDropMode() {
-        networkMonitor.refresh()
-        val net = networkStatus.value
-        val ip = net.localIpAddress
-        if (!net.isWifiConnected || ip == null) {
-            _receiveState.update {
-                it.copy(errorMessage = "Connect to Wi-Fi or hotspot first so iPhone/PC browsers can reach this device.")
-            }
-            return
-        }
-        val (sessionId, code) = securityManager.createNewSession()
-        val currentSettings = settings.value
-        val port = transferServer.start(
-            bindIp = ip,
-            deviceName = currentSettings.deviceName,
-            mode = "receive_web",
-            files = emptyList(),
-            chunkSizeKb = currentSettings.chunkSizeKb
-        )
-        nsdDiscovery.registerService(currentSettings.deviceName, port, sessionId, "receive_web")
-        val url = QrCodeHelper.buildSessionUrl(ip, port, code)
-        val qr = QrCodeHelper.generateQrBitmap(url)
-        _receiveState.update {
-            it.copy(
-                browserDropActive = true,
-                browserDropCode = code,
-                browserDropUrl = url,
-                browserDropQr = qr,
-                browserDropRemainingSec = securityManager.remainingExpirySeconds(),
-                browserPendingPeers = emptyList(),
-                receivedFiles = emptyList(),
-                errorMessage = null,
-                progress = TransferProgressState(
-                    phase = SessionPhase.WAITING_FOR_RECEIVER,
-                    statusMessage = "Open $url on iPhone, Mac, or PC"
-                )
-            )
-        }
-        startExpiryCountdown(isBrowserDrop = true)
-    }
-
-    fun approveBrowserDropPeer(peerId: String) {
-        val approved = securityManager.approvePeer(peerId) ?: return
-        _receiveState.update { st ->
-            st.copy(
-                browserPendingPeers = st.browserPendingPeers.filterNot { it.peerId == peerId },
-                progress = st.progress.copy(
-                    phase = SessionPhase.APPROVAL_PENDING,
-                    statusMessage = "Approved ${approved.peerName}. Waiting for file upload..."
-                )
-            )
-        }
-    }
-
-    fun denyBrowserDropPeer(peerId: String) {
-        securityManager.rejectPeer(peerId)
-        _receiveState.update { st ->
-            st.copy(browserPendingPeers = st.browserPendingPeers.filterNot { it.peerId == peerId })
-        }
-    }
-
-    fun stopBrowserDropMode() {
-        expiryTimerJob?.cancel()
-        transferServer.stop()
-        nsdDiscovery.unregisterService()
-        securityManager.clearSession()
-        TransferForegroundService.stop(appContext)
-        _receiveState.update {
-            it.copy(
-                browserDropActive = false,
-                browserDropCode = "",
-                browserDropUrl = "",
-                browserDropQr = null,
-                browserDropRemainingSec = 0L,
-                browserPendingPeers = emptyList(),
-                progress = TransferProgressState()
-            )
-        }
     }
 
     // --- Settings & History ---
@@ -861,22 +707,6 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
 
     fun updateThemePreference(pref: ThemePreference) {
         viewModelScope.launch { settingsRepo.updateThemePreference(pref) }
-    }
-
-    fun updateNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.updateNotificationsEnabled(enabled) }
-    }
-
-    fun updateSoundEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.updateSoundFeedbackEnabled(enabled) }
-    }
-
-    fun updateHapticEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.updateHapticFeedbackEnabled(enabled) }
-    }
-
-    fun updateChunkSizeKb(chunkKb: Int) {
-        viewModelScope.launch { settingsRepo.updateChunkSizeKb(chunkKb) }
     }
 
     fun deleteHistoryRecord(id: Long) {
@@ -908,6 +738,7 @@ class DropLinkViewModel(application: Application) : AndroidViewModel(application
         nsdDiscovery.stopDiscovery()
         networkMonitor.stopMonitoring()
         TransferForegroundService.stop(appContext)
+        LocalFileHelper.cleanupAllTempParts(appContext)
         super.onCleared()
     }
 }

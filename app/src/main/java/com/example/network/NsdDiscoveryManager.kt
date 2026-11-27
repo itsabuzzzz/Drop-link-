@@ -37,6 +37,7 @@ class NsdDiscoveryManager(context: Context) {
             serviceName = safeName
             serviceType = SERVICE_TYPE
             setPort(port)
+            setAttribute("v", "1.0")
             setAttribute("name", deviceName.take(28))
             setAttribute("type", "Android")
             setAttribute("sid", sessionId.take(12))

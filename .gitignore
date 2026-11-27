@@ -16,3 +16,12 @@
 local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+*.apk
+*.aab
+.build-outputs/
+web/node_modules/
+web/dist/
+web/.vite/
+

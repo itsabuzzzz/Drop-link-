@@ -44,6 +44,10 @@ class LocalTransferClient(private val context: Context) {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    companion object {
+        private const val STORAGE_HEADROOM_BYTES = 32L * 1024L * 1024L
+    }
+
     suspend fun authenticate(
         host: String,
         port: Int,
@@ -57,7 +61,7 @@ class LocalTransferClient(private val context: Context) {
         }
         val baseUrl = "http://$host:$port"
         try {
-            val infoReq = Request.Builder().url("$baseUrl/api/info").get().build()
+            val infoReq = Request.Builder().url("$baseUrl/api/v1/info").get().build()
             val senderName = client.newCall(infoReq).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext ClientConnectResult.Error("Host returned HTTP ${resp.code}.")
@@ -70,13 +74,14 @@ class LocalTransferClient(private val context: Context) {
             }
 
             val authBody = JSONObject().apply {
+                put("protocolVersion", LocalTransferServer.PROTOCOL_VERSION)
                 put("code", code.trim())
                 put("peerName", localDeviceName)
                 put("peerPlatform", "Android ${Build.VERSION.RELEASE}")
             }.toString().toRequestBody(jsonMediaType)
 
             val authReq = Request.Builder()
-                .url("$baseUrl/api/auth")
+                .url("$baseUrl/api/v1/auth")
                 .post(authBody)
                 .build()
 
@@ -114,7 +119,7 @@ class LocalTransferClient(private val context: Context) {
             runCatching {
                 require(LocalNetworkMonitor.isPrivateLanIpv4(host)) { "LAN addresses only" }
                 val req = Request.Builder()
-                    .url("http://$host:$port/api/session")
+                    .url("http://$host:$port/api/v1/session")
                     .header("Authorization", "Bearer $token")
                     .get()
                     .build()
@@ -160,7 +165,7 @@ class LocalTransferClient(private val context: Context) {
                 if (!LocalNetworkMonitor.isPrivateLanIpv4(host)) return@runCatching
                 val body = JSONObject().put("action", action).toString().toRequestBody(jsonMediaType)
                 val req = Request.Builder()
-                    .url("http://$host:$port/api/receiver-action")
+                    .url("http://$host:$port/api/v1/receiver-action")
                     .header("Authorization", "Bearer $token")
                     .post(body)
                     .build()
@@ -180,15 +185,18 @@ class LocalTransferClient(private val context: Context) {
         onProgress: (fileIdx: Int, fileName: String, bytesDone: Long, totalBytes: Long, speedBps: Long) -> Unit,
         onFileVerified: (TransferFileItem, Uri) -> Unit
     ): Result<List<Pair<TransferFileItem, Uri>>> = withContext(Dispatchers.IO) {
-        runCatching {
+        val partDir = LocalFileHelper.getTempPartDir(context)
+        val createdPartFiles = mutableListOf<File>()
+        try {
             require(LocalNetworkMonitor.isPrivateLanIpv4(host)) { "LAN addresses only" }
             val totalSessionBytes = files.sumOf { it.sizeBytes }
             val available = LocalFileHelper.getAvailableStorageBytes(context)
-            if (totalSessionBytes > available) {
-                error("Insufficient storage: need ${LocalFileHelper.formatBytes(totalSessionBytes)}, available ${LocalFileHelper.formatBytes(available)}.")
+            if (totalSessionBytes + STORAGE_HEADROOM_BYTES > available) {
+                error(
+                    "Insufficient storage: need ${LocalFileHelper.formatBytes(totalSessionBytes)} (+32 MB free space), available ${LocalFileHelper.formatBytes(available)}."
+                )
             }
 
-            val partDir = LocalFileHelper.getTempPartDir(context)
             val savedResults = mutableListOf<Pair<TransferFileItem, Uri>>()
             var completedPreviousBytes = 0L
             val startTime = System.currentTimeMillis()
@@ -197,6 +205,7 @@ class LocalTransferClient(private val context: Context) {
             for ((index, item) in files.withIndex()) {
                 if (cancelFlag.get()) error("Transfer cancelled")
                 val partFile = File(partDir, "${sessionKey.take(10)}_$index.part")
+                createdPartFiles.add(partFile)
                 var existingBytes = if (partFile.exists()) partFile.length() else 0L
                 if (existingBytes > item.sizeBytes) {
                     partFile.delete()
@@ -211,7 +220,7 @@ class LocalTransferClient(private val context: Context) {
                     if (cancelFlag.get()) error("Transfer cancelled")
 
                     val reqBuilder = Request.Builder()
-                        .url("http://$host:$port/api/file/$index")
+                        .url("http://$host:$port/api/v1/file/$index")
                         .header("Authorization", "Bearer $token")
                     if (existingBytes > 0L) {
                         reqBuilder.header("Range", "bytes=$existingBytes-")
@@ -221,7 +230,6 @@ class LocalTransferClient(private val context: Context) {
                     try {
                         client.newCall(reqBuilder.build()).execute().use { resp ->
                             if (resp.code == 423) {
-                                // Paused on sender side
                                 delay(400)
                                 retryNeeded = true
                                 return@use
@@ -262,10 +270,8 @@ class LocalTransferClient(private val context: Context) {
                         if (pauseFlag.get()) {
                             retryNeeded = true
                         } else {
-                            // Try one automatic reconnect on transient local Wi-Fi hiccup
                             delay(800)
                             retryNeeded = true
-                            // If still broken after check, rethrow if too many failures
                             val probe = fetchSession(host, port, token)
                             if (probe.isFailure) {
                                 throw e
@@ -275,14 +281,16 @@ class LocalTransferClient(private val context: Context) {
                     if (!retryNeeded && existingBytes >= item.sizeBytes) break
                 }
 
-                // Verify exact size & SHA-256 before finalizing!
+                // Verify exact byte count & mandatory SHA-256 before committing!
                 val actualLen = partFile.length()
                 if (actualLen != item.sizeBytes) {
                     error("Incomplete file detected for ${item.name} ($actualLen / ${item.sizeBytes} bytes)")
                 }
                 val computedSha = LocalFileHelper.computeFileSha256(partFile)
-                if (item.sha256.isNotEmpty() && !computedSha.equals(item.sha256, ignoreCase = true)) {
-                    partFile.delete()
+                if (item.sizeBytes > 0L && item.sha256.isBlank()) {
+                    error("Sender omitted SHA-256 checksum for ${item.name}; refusing unverified file.")
+                }
+                if (item.sha256.isNotBlank() && !computedSha.equals(item.sha256, ignoreCase = true)) {
                     error("Checksum mismatch for ${item.name}. File may be corrupted.")
                 }
 
@@ -304,7 +312,11 @@ class LocalTransferClient(private val context: Context) {
             }
 
             sendAction(host, port, token, "complete")
-            savedResults
+            Result.success(savedResults)
+        } catch (e: Exception) {
+            // Always clean up partial temp files on cancel, mismatch, or failure
+            createdPartFiles.forEach { runCatching { it.delete() } }
+            Result.failure(e)
         }
     }
 }

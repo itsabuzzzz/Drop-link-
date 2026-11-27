@@ -110,6 +110,17 @@ object LocalFileHelper {
         return dir
     }
 
+    fun cleanupAllTempParts(context: Context) {
+        runCatching {
+            val dir = File(context.cacheDir, "droplink_parts")
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { file ->
+                    runCatching { file.delete() }
+                }
+            }
+        }
+    }
+
     fun getDropLinkFallbackDownloadsDir(context: Context): File {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
         val dir = File(base, "DropLink")

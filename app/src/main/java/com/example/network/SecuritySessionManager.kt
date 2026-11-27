@@ -57,6 +57,7 @@ class SecuritySessionManager(
         private const val RATE_LIMIT_WINDOW_MS = 60_000L
         private const val MAX_FAILED_ATTEMPTS = 5
         private const val LOCKOUT_DURATION_MS = 60_000L
+        private const val MAX_PEERS_PER_SESSION = 8
     }
 
     @Synchronized
@@ -97,7 +98,7 @@ class SecuritySessionManager(
         if (!isActive) return CodeAuthResult.NoActiveSession
         val now = clock()
         if (now >= expiresAtMs) {
-            isActive = false
+            clearSession()
             return CodeAuthResult.Expired
         }
 
@@ -129,6 +130,12 @@ class SecuritySessionManager(
         failedAttemptsByIp.remove(remoteIp)
         lockedUntilByIp.remove(remoteIp)
 
+        // Bound active peer state to prevent memory exhaustion
+        if (tokens.size >= MAX_PEERS_PER_SESSION) {
+            val oldest = tokens.entries.minByOrNull { it.value.createdAtMs }?.key
+            if (oldest != null) tokens.remove(oldest)
+        }
+
         val tokenBytes = ByteArray(24)
         random.nextBytes(tokenBytes)
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(tokenBytes)
@@ -152,7 +159,9 @@ class SecuritySessionManager(
 
     fun validateToken(token: String?): PeerAuthInfo? {
         if (!isActive || isExpired() || token.isNullOrBlank()) return null
-        return tokens[token]
+        val peer = tokens[token] ?: return null
+        if (peer.rejected) return null
+        return peer
     }
 
     fun approvePeer(peerId: String): PeerAuthInfo? {
