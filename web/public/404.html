@@ -81,5 +81,16 @@
       Need help? Contact <a href="mailto:hello.ahmad.digital@gmail.com">hello.ahmad.digital@gmail.com</a>
     </div>
   </main>
+  <script>
+    (function () {
+      var base = '/Drop-link-/';
+      var path = window.location.pathname || '';
+      var sub = path.indexOf(base) === 0 ? path.slice(base.length) : path.replace(/^\/+/, '');
+      sub = sub.replace(/\/+$/, '').toLowerCase();
+      if (sub === 'send' || sub === 'receive' || sub === 'history' || sub === 'settings') {
+        window.location.replace(base + (window.location.search || '') + '#/' + sub);
+      }
+    })();
+  </script>
 </body>
 </html>

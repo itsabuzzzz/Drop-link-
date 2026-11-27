@@ -2107,6 +2107,19 @@ if (typeof window !== 'undefined' && window.matchMedia) {
   });
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('hashchange', () => {
+    const hash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
+    const target: Screen =
+      hash === 'send' || hash === 'receive' || hash === 'history' || hash === 'settings'
+        ? hash
+        : 'home';
+    if (state.screen !== target) {
+      navigateTo(target, false);
+    }
+  });
+}
+
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => undefined);

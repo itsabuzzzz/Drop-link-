@@ -24,6 +24,7 @@ base: process.env.VITE_BASE_PATH ?? '/Drop-link-/'
 
 1. Push the repository to GitHub (e.g., `Drop-link-`).
 2. In GitHub repository settings: **Settings -> Pages -> Build and deployment -> Source: GitHub Actions**.
+   > **Important:** If **Source** remains set to **Deploy from a branch** (`main` / `/ (root)`), GitHub's built-in `pages build and deployment` (`jekyll-build-pages`) will continue rendering `README.md` as the homepage and overwrite the `Deploy Web Client to GitHub Pages` workflow output. Switching **Source** to **GitHub Actions** and re-running **Deploy Web Client to GitHub Pages** immediately publishes `web/dist/index.html` as the live homepage.
 3. The workflow `.github/workflows/deploy-web-pages.yml` automatically tests, builds `web/dist/` (including `.nojekyll`, `404.html`, `sw.js`, and `manifest.webmanifest`), and deploys it as the live homepage at `https://itsabuzzzz.github.io/Drop-link-/` — never the root `README.md`.
 
 ## 3. Deploying to Cloudflare Pages, Netlify, Vercel, or Root Custom Domain
