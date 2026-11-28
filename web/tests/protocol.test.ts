@@ -894,6 +894,22 @@ describe('QR scanner permission denial fallback and track cleanup', () => {
   });
 });
 
+describe('Zero-byte upload integrity and 120-char extension preservation', () => {
+  it('computes empty SHA-256 for 0-byte files and preserves compound extensions when clamping long filenames', async () => {
+    const emptyBlob = new Blob([]);
+    const emptyHash = await computeBlobSha256(emptyBlob);
+    expect(emptyHash).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+
+    const longPdf = `${'a'.repeat(150)}.tar.gz`;
+    const clamped = sanitizeFileName(longPdf);
+    expect(clamped.length).toBeLessThanOrEqual(120);
+    expect(clamped.endsWith('.gz')).toBe(true);
+    expect(getFileKindAndExtension(clamped).kind).toBe('archive');
+  });
+});
+
+
+
 
 
 

@@ -59,6 +59,7 @@ const PEER_NAME_STORAGE_KEY = 'droplink_peer_name';
 const LAST_HOST_STORAGE_KEY = 'droplink_last_host';
 const HISTORY_STORAGE_KEY = 'droplink_transfer_history';
 const SUPPORT_EMAIL = 'hello.ahmad.digital@gmail.com';
+const APP_VERSION = '1.0.0';
 const MAX_HISTORY_ENTRIES = 40;
 const LOGO_SRC = './droplink-logo.svg';
 
@@ -105,6 +106,7 @@ interface AppState {
   results: CompletedFileResult[];
   uploadResults: UploadCompletedResult[];
   history: HistoryEntry[];
+  confirmClearHistory: boolean;
   androidRelease: AndroidReleaseInfo;
 }
 
@@ -197,6 +199,7 @@ const state: AppState = {
   results: [],
   uploadResults: [],
   history: readHistory(),
+  confirmClearHistory: false,
   androidRelease: {
     status: 'loading',
     tagName: null,
@@ -337,6 +340,7 @@ function navigateTo(screen: Screen, syncHash = true): void {
   stopScanner();
   stopPolling();
   state.screen = screen;
+  state.confirmClearHistory = false;
   state.errorMsg = '';
   state.infoMsg = '';
   if (syncHash && typeof window !== 'undefined') {
@@ -828,20 +832,39 @@ function renderHome(): HTMLElement {
       'div',
       { className: 'panel stack' },
       el('div', { className: 'summary-row' }, el('h3', undefined, 'Recent Transfers'), createUiIcon('history', 18)),
-      el(
-        'p',
-        { className: 'muted' },
-        state.history.length > 0
-          ? `${state.history.length} verified transfer session(s) recorded locally on this browser.`
-          : 'Completed sends and receives appear in your local transfer log.'
-      ),
+      state.history.length > 0
+        ? el(
+            'div',
+            { className: 'stack', style: 'gap:6px;' },
+            ...state.history.slice(0, 2).map((h) =>
+              el(
+                'div',
+                { className: 'panel-subtle', style: 'padding:9px 11px;' },
+                el(
+                  'div',
+                  { className: 'file-name', style: 'font-size:13px;' },
+                  `${h.direction === 'sent' ? 'Sent to' : 'Received from'} ${h.peerName}`
+                ),
+                el(
+                  'div',
+                  { className: 'file-meta' },
+                  `${h.fileCount} file(s) · ${formatBytes(h.totalBytes)}`
+                )
+              )
+            )
+          )
+        : el(
+            'p',
+            { className: 'muted' },
+            'No local transfers recorded yet. Completed sends and receives appear here.'
+          ),
       el(
         'button',
         {
           className: 'btn btn-secondary btn-sm',
           onClick: () => navigateTo('history')
         },
-        'Open History'
+        state.history.length > 0 ? `Open History (${state.history.length})` : 'Open History'
       )
     ),
     el(
@@ -1696,7 +1719,7 @@ function renderSendScreen(): HTMLElement {
     container.append(
       el(
         'section',
-        { className: 'panel stack' },
+        { className: 'panel stack', 'aria-live': 'polite' },
         el(
           'div',
           { className: 'summary-row' },
@@ -1743,7 +1766,7 @@ function renderSendScreen(): HTMLElement {
         el(
           'div',
           { className: 'summary-row' },
-          el('span', { id: 'transferLabel' }, state.progressLabel),
+          el('span', { id: 'transferLabel', 'aria-live': 'polite' }, state.progressLabel),
           el('span', { id: 'transferPct' }, `${state.progressPct}%`)
         ),
         el(
@@ -1751,7 +1774,7 @@ function renderSendScreen(): HTMLElement {
           { className: 'progress-track' },
           el('div', { id: 'transferBar', className: 'progress-fill', style: `width:${state.progressPct}%` })
         ),
-        el('div', { id: 'transferStats', className: 'muted' }, state.progressStats || 'Preparing...'),
+        el('div', { id: 'transferStats', className: 'muted', 'aria-live': 'polite' }, state.progressStats || 'Preparing...'),
         el(
           'div',
           { className: 'btn-row' },
@@ -2238,7 +2261,7 @@ function renderReceiveScreen(): HTMLElement {
     container.append(
       el(
         'section',
-        { className: 'panel stack' },
+        { className: 'panel stack', 'aria-live': 'polite' },
         el(
           'div',
           { className: 'summary-row' },
@@ -2345,7 +2368,7 @@ function renderReceiveScreen(): HTMLElement {
         el(
           'div',
           { className: 'summary-row' },
-          el('span', { id: 'transferLabel' }, state.progressLabel),
+          el('span', { id: 'transferLabel', 'aria-live': 'polite' }, state.progressLabel),
           el('span', { id: 'transferPct' }, `${state.progressPct}%`)
         ),
         el(
@@ -2353,7 +2376,7 @@ function renderReceiveScreen(): HTMLElement {
           { className: 'progress-track' },
           el('div', { id: 'transferBar', className: 'progress-fill', style: `width:${state.progressPct}%` })
         ),
-        el('div', { id: 'transferStats', className: 'muted' }, state.progressStats || 'Preparing stream...'),
+        el('div', { id: 'transferStats', className: 'muted', 'aria-live': 'polite' }, state.progressStats || 'Preparing stream...'),
         el(
           'div',
           { className: 'btn-row' },
@@ -2469,14 +2492,13 @@ function renderHistoryScreen(): HTMLElement {
       'div',
       { className: 'summary-row' },
       el('span', undefined, `${state.history.length} verified session(s)`),
-      state.history.length > 0
+      state.history.length > 0 && !state.confirmClearHistory
         ? el(
             'button',
             {
               className: 'btn btn-secondary btn-sm',
               onClick: () => {
-                state.history = [];
-                localStorage.removeItem(HISTORY_STORAGE_KEY);
+                state.confirmClearHistory = true;
                 render();
               }
             },
@@ -2486,6 +2508,45 @@ function renderHistoryScreen(): HTMLElement {
         : null
     )
   );
+
+  if (state.confirmClearHistory && state.history.length > 0) {
+    card.append(
+      el(
+        'div',
+        { className: 'banner banner-warn stack', style: 'gap:10px;' },
+        el('div', undefined, el('strong', undefined, 'Clear local transfer log? '), 'This removes saved session records from this browser only.'),
+        el(
+          'div',
+          { className: 'btn-row' },
+          el(
+            'button',
+            {
+              className: 'btn btn-danger btn-sm',
+              onClick: () => {
+                state.history = [];
+                state.confirmClearHistory = false;
+                localStorage.removeItem(HISTORY_STORAGE_KEY);
+                state.infoMsg = 'Local transfer history cleared.';
+                render();
+              }
+            },
+            'Confirm Clear'
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => {
+                state.confirmClearHistory = false;
+                render();
+              }
+            },
+            'Keep History'
+          )
+        )
+      )
+    );
+  }
 
   if (state.history.length === 0) {
     card.append(
@@ -2743,11 +2804,47 @@ function renderSettingsScreen(): HTMLElement {
         'div',
         undefined,
         el('h2', undefined, 'DropLink Web App'),
-        el('p', { className: 'muted' }, `Protocol v${PROTOCOL_VERSION} · Local Wi-Fi Only`)
+        el('p', { className: 'muted' }, `App v${APP_VERSION} · Protocol v${PROTOCOL_VERSION} · Local Wi-Fi Only`)
       )
     ),
     el('div', undefined, el('label', { className: 'field-label' }, 'Device Display Name'), nameInput),
     el('div', undefined, el('label', { className: 'field-label' }, 'Theme'), themeRow),
+    el(
+      'div',
+      { className: 'btn-row' },
+      el(
+        'button',
+        {
+          className: 'btn btn-secondary btn-sm',
+          onClick: () => {
+            localStorage.removeItem(THEME_STORAGE_KEY);
+            localStorage.removeItem(PEER_NAME_STORAGE_KEY);
+            localStorage.removeItem(LAST_HOST_STORAGE_KEY);
+            state.theme = 'dark';
+            state.peerName = detectBrowserPlatform();
+            state.hostInput = '';
+            applyTheme('dark');
+            state.infoMsg = 'Browser preferences reset to defaults.';
+            render();
+          }
+        },
+        'Reset Preferences'
+      ),
+      state.history.length > 0
+        ? el(
+            'button',
+            {
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => {
+                state.confirmClearHistory = true;
+                navigateTo('history');
+              }
+            },
+            createUiIcon('trash', 15),
+            `Clear History (${state.history.length})`
+          )
+        : null
+    ),
     el('div', { id: 'settingsReleaseSlot' }, buildSettingsReleaseBox()),
     el(
       'div',
@@ -2890,7 +2987,21 @@ if (typeof window !== 'undefined' && window.matchMedia) {
   });
 }
 
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && state.scannerActive) {
+      stopScanner();
+      render();
+    }
+  });
+}
+
 if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    if (state.scannerActive) {
+      stopScanner();
+    }
+  });
   window.addEventListener('hashchange', () => {
     const hash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
     const target: Screen =

@@ -2,15 +2,47 @@ package com.example.network
 
 object WebPortalHtml {
 
+    fun logoSvg(): String = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+          <defs>
+            <linearGradient id="dlBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#11264D" />
+              <stop offset="100%" stop-color="#071124" />
+            </linearGradient>
+            <linearGradient id="dlPlane" x1="16" y1="16" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#60B5FF" />
+              <stop offset="55%" stop-color="#1A8BFF" />
+              <stop offset="100%" stop-color="#0062CC" />
+            </linearGradient>
+            <linearGradient id="dlStroke" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#5CB3FF" stop-opacity="0.72" />
+              <stop offset="100%" stop-color="#0A84FF" stop-opacity="0.24" />
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#dlBg)" />
+          <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="url(#dlStroke)" stroke-width="1.5" />
+          <path d="M48.5 16.5L15.5 30.2C14.2 30.74 14.28 32.6 15.62 33.03L27.4 36.8L43.2 21.6L30.8 39.2L34.7 49.4C35.2 50.72 37.06 50.75 37.6 49.46L49.9 18.2C50.36 17.02 49.68 16.01 48.5 16.5Z" fill="url(#dlPlane)" />
+          <path d="M27.4 36.8L30.8 39.2L43.2 21.6L27.4 36.8Z" fill="#EBF5FF" />
+          <path d="M27.4 36.8V45.4C27.4 46.6 28.9 47.15 29.68 46.23L33.1 42.1L30.8 39.2L27.4 36.8Z" fill="#0B5ED7" />
+        </svg>
+    """.trimIndent()
+
     fun manifestJson(): String = """
         {
           "name": "DropLink Local Transfer",
           "short_name": "DropLink",
           "start_url": "/",
           "display": "standalone",
-          "background_color": "#F7F9FC",
-          "theme_color": "#0A84FF",
-          "description": "Same Wi-Fi local file sharing companion"
+          "background_color": "#060D1A",
+          "theme_color": "#1F85FF",
+          "description": "Same Wi-Fi local file sharing companion",
+          "icons": [
+            {
+              "src": "/droplink-logo.svg",
+              "sizes": "any",
+              "type": "image/svg+xml"
+            }
+          ]
         }
     """.trimIndent()
 
@@ -21,7 +53,7 @@ object WebPortalHtml {
             .replace(">", "&gt;")
             .replace("\"", "&quot;")
         val safeMode = if (mode == "receive") "receive" else "send"
-        val roleLabel = if (safeMode == "receive") "Receiver Host" else "Sender"
+        val roleLabel = if (safeMode == "receive") "Receiver Host" else "Sender Host"
         return """
 <!DOCTYPE html>
 <html lang="en">
@@ -29,167 +61,234 @@ object WebPortalHtml {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="theme-color" content="#F7F9FC" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#060D1A" />
+  <link rel="icon" type="image/svg+xml" href="/droplink-logo.svg" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <title>DropLink · Local Wi-Fi Transfer</title>
   <style>
     :root {
-      --bg1: #F7F9FC;
-      --bg2: #EDF3FB;
-      --bg3: #E3EEFF;
-      --glass: rgba(255, 255, 255, 0.80);
-      --border: rgba(201, 221, 248, 0.78);
-      --accent: #0A84FF;
-      --ink: #0F172A;
-      --muted: #475569;
-      --ok: #10B981;
+      --bg: #060D1A;
+      --glow: rgba(31, 133, 255, 0.16);
+      --surface: #0B1528;
+      --surface-elevated: #101E38;
+      --surface-subtle: #0E1A30;
+      --border: rgba(124, 174, 255, 0.20);
+      --border-strong: rgba(124, 174, 255, 0.36);
+      --accent: #1F85FF;
+      --accent-soft: rgba(31, 133, 255, 0.14);
+      --ink: #F8FAFC;
+      --ink-2: #CBD5E1;
+      --muted: #8EA3BF;
+      --ok: #22C55E;
+      --ok-soft: rgba(34, 197, 94, 0.14);
       --err: #EF4444;
+      --err-soft: rgba(239, 68, 68, 0.14);
     }
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; min-height: 100%; max-width: 100%; overflow-x: clip;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
       color: var(--ink);
-      background: linear-gradient(155deg, var(--bg1) 0%, var(--bg2) 52%, var(--bg3) 100%);
-      display: flex;
-      justify-content: center;
-      padding: 20px 16px 40px;
+      background: radial-gradient(circle at 85% -10%, var(--glow), transparent 48%), var(--bg);
+      -webkit-font-smoothing: antialiased;
     }
-    .shell { width: 100%; max-width: 520px; }
-    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .logo {
-      width: 38px; height: 38px; border-radius: 12px;
-      background: linear-gradient(135deg, #3898FF, #0A84FF);
-      display: grid; place-items: center; color: #fff; font-weight: 700;
-      box-shadow: 0 6px 18px rgba(10,132,255,0.28);
+    body {
+      display: flex; justify-content: center;
+      padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(26px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
     }
-    .title { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+    .shell { width: 100%; max-width: 560px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+    .header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 14px; border-radius: 18px;
+      background: var(--surface); border: 1px solid var(--border);
+      box-shadow: 0 12px 30px rgba(0,0,0,0.28);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand img { width: 40px; height: 40px; display: block; flex-shrink: 0; }
+    .title { font-size: 18px; font-weight: 700; letter-spacing: -0.35px; line-height: 1.1; }
+    .subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
     .pill {
       display: inline-flex; align-items: center; gap: 6px;
-      padding: 7px 12px; border-radius: 999px;
-      background: var(--glass); border: 1px solid var(--border);
-      font-size: 12px; font-weight: 600; color: var(--muted);
+      padding: 6px 11px; border-radius: 999px;
+      background: var(--surface-subtle); border: 1px solid var(--border);
+      font-size: 12px; font-weight: 600; color: var(--ink-2); white-space: nowrap;
     }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
     .card {
-      background: var(--glass); border: 1px solid var(--border);
-      border-radius: 26px; padding: 20px;
-      box-shadow: 0 12px 32px rgba(11, 59, 140, 0.08);
-      margin-bottom: 14px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 22px; padding: 18px;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.26);
+      display: flex; flex-direction: column; gap: 12px; min-width: 0;
     }
-    h2 { margin: 0 0 6px; font-size: 18px; letter-spacing: -0.2px; }
-    p { margin: 0 0 14px; font-size: 14px; color: var(--muted); line-height: 1.45; }
+    h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.25px; }
+    p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.48; overflow-wrap: anywhere; }
+    .summary-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+    .badge {
+      display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 650; background: var(--accent-soft); color: var(--accent);
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); }
     input[type="tel"] {
-      width: 100%; padding: 14px 16px; border-radius: 18px;
-      border: 1px solid var(--border); background: rgba(255,255,255,0.92);
+      width: 100%; min-height: 52px; padding: 12px 14px; border-radius: 14px;
+      border: 1px solid var(--border); background: var(--surface-subtle);
       font-size: 22px; font-weight: 700; letter-spacing: 6px; text-align: center;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      color: var(--ink); outline: none; margin-bottom: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--ink); outline: none; font-variant-numeric: tabular-nums;
     }
-    input[type="file"] { width: 100%; margin-bottom: 12px; }
-    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(10,132,255,0.16); }
+    input[type="tel"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .dropzone {
+      width: 100%; min-height: 128px; padding: 18px 14px; border-radius: 16px;
+      border: 1.5px dashed var(--border-strong); background: var(--surface-subtle);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; gap: 6px; cursor: pointer;
+    }
+    .dropzone.dragover, .dropzone:hover { border-style: solid; border-color: var(--accent); background: var(--accent-soft); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     .btn {
-      width: 100%; min-height: 48px; padding: 13px 18px;
-      border-radius: 18px; border: none; font-size: 15px; font-weight: 600;
-      cursor: pointer; transition: transform .12s ease;
+      flex: 1 1 auto; min-height: 48px; padding: 12px 16px;
+      border-radius: 14px; border: 1px solid transparent; font-size: 14.5px; font-weight: 600;
+      cursor: pointer; transition: transform .12s ease, background .14s ease;
     }
-    .btn:active { transform: scale(0.98); }
-    .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 8px 20px rgba(10,132,255,0.24); }
-    .btn-danger { background: rgba(239,68,68,0.12); color: var(--err); }
-    .btn-row { display: flex; gap: 10px; }
+    .btn:active:not(:disabled) { transform: scale(0.985); }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .btn-sm { min-height: 40px; padding: 8px 12px; border-radius: 11px; font-size: 13px; flex: 0 1 auto; }
+    .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 8px 20px rgba(31,133,255,0.26); }
+    .btn-secondary { background: var(--surface-elevated); border-color: var(--border); color: var(--ink); }
+    .btn-danger { background: var(--err-soft); border-color: rgba(239,68,68,0.28); color: var(--err); }
+    .file-list { display: flex; flex-direction: column; gap: 8px; }
     .file-row {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 10px; padding: 12px 14px; border-radius: 18px;
-      background: rgba(255,255,255,0.78); border: 1px solid var(--border);
-      margin-bottom: 8px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 11px 12px; border-radius: 12px;
+      background: var(--surface-elevated); border: 1px solid var(--border); min-width: 0;
     }
-    .file-name { font-size: 14px; font-weight: 600; word-break: break-word; }
-    .file-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .file-info { min-width: 0; flex: 1 1 auto; }
+    .file-name { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; word-break: break-word; line-height: 1.35; }
+    .file-meta { font-size: 12px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+    .remove-btn {
+      width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--muted); font-size: 16px; cursor: pointer; flex-shrink: 0;
+    }
+    .remove-btn:hover { color: var(--err); border-color: rgba(239,68,68,0.35); }
     .progress-wrap {
       width: 100%; height: 10px; border-radius: 999px;
-      background: rgba(10,132,255,0.14); overflow: hidden; margin: 10px 0;
+      background: var(--surface-subtle); border: 1px solid var(--border); overflow: hidden;
     }
     .progress-bar {
       height: 100%; width: 0%; border-radius: 999px;
-      background: linear-gradient(90deg, #3898FF, #0A84FF);
-      transition: width .15s linear;
+      background: linear-gradient(90deg, #3898FF, #1F85FF); transition: width .15s linear;
     }
     .notice {
-      font-size: 12.5px; color: var(--muted); padding: 10px 12px;
-      border-radius: 14px; background: rgba(255,255,255,0.65); border: 1px solid var(--border);
-      margin-bottom: 10px;
+      font-size: 12.5px; color: var(--ink-2); padding: 12px 14px;
+      border-radius: 14px; background: var(--accent-soft); border: 1px solid var(--border);
+      line-height: 1.45;
     }
     .err-box {
-      padding: 12px 14px; border-radius: 16px; background: rgba(239,68,68,0.1);
-      color: var(--err); font-size: 13.5px; font-weight: 500; margin-bottom: 12px;
-      display: none;
+      padding: 12px 14px; border-radius: 14px; background: var(--err-soft);
+      border: 1px solid rgba(239,68,68,0.32); color: var(--err);
+      font-size: 13.5px; font-weight: 500; display: none; overflow-wrap: anywhere;
     }
-    .hidden { display: none; }
-    .support { text-align:center; font-size:12.5px; color:var(--muted); margin-top:8px; }
-    .support a { color:var(--accent); text-decoration:none; font-weight:600; }
+    .ok-box {
+      padding: 12px 14px; border-radius: 14px; background: var(--ok-soft);
+      border: 1px solid rgba(34,197,94,0.32); color: var(--ok);
+      font-size: 13.5px; font-weight: 500; display: none; overflow-wrap: anywhere;
+    }
+    .hidden { display: none !important; }
+    .support { text-align: center; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+    .support a { color: var(--accent); text-decoration: none; font-weight: 600; }
   </style>
 </head>
 <body>
   <div class="shell">
     <div class="header">
       <div class="brand">
-        <div class="logo">⇅</div>
+        <img src="/droplink-logo.svg" alt="DropLink logo" width="40" height="40" />
         <div>
           <div class="title">DropLink</div>
-          <div style="font-size:12px;color:var(--muted)">$roleLabel: $escapedName</div>
+          <div class="subtitle">$roleLabel: $escapedName</div>
         </div>
       </div>
       <div class="pill"><span class="dot"></span>Same Wi-Fi Only</div>
     </div>
 
-    <div id="errBox" class="err-box"></div>
+    <div id="errBox" class="err-box" role="alert"></div>
+    <div id="okBox" class="ok-box" aria-live="polite"></div>
 
     <div id="authCard" class="card">
       <h2>Enter 6-Digit Transfer Code</h2>
-      <p>Local Wi-Fi session expires in 10 minutes. Host must approve your pairing request.</p>
-      <input id="codeInput" type="tel" maxlength="6" inputmode="numeric" placeholder="000000" />
-      <button id="connectBtn" class="btn btn-primary" onclick="verifyCode()">Connect &amp; Verify</button>
+      <p>Local Wi-Fi session expires in 10 minutes. The host on $escapedName must approve your request before any file bytes move.</p>
+      <input id="codeInput" type="tel" maxlength="6" inputmode="numeric" placeholder="000000" aria-label="6-digit transfer code" />
+      <button id="connectBtn" class="btn btn-primary" type="button" onclick="verifyCode()">Connect &amp; Verify</button>
     </div>
 
-    <div id="waitCard" class="card hidden">
-      <h2>Waiting for Approval</h2>
+    <div id="waitCard" class="card hidden" aria-live="polite">
+      <div class="summary-row">
+        <h2>Waiting for Approval</h2>
+        <span id="waitExpiryBadge" class="badge">Pending</span>
+      </div>
       <p>Ask the host on $escapedName to tap Approve.</p>
+      <button id="cancelWaitBtn" class="btn btn-danger" type="button" onclick="cancelPairing()">Cancel Request</button>
     </div>
 
     <div id="receiveCard" class="card hidden">
-      <h2>Incoming Files</h2>
-      <p id="sessionMeta">Review files before saving to your device.</p>
-      <div id="fileList"></div>
-      <div id="decisionRow" class="btn-row" style="margin-top:12px">
-        <button class="btn btn-danger" onclick="rejectTransfer()">Reject</button>
-        <button class="btn btn-primary" onclick="acceptAndDownload()">Accept &amp; Save</button>
+      <div class="summary-row">
+        <h2>Incoming Files</h2>
+        <span id="rxExpiryBadge" class="badge">Active</span>
       </div>
-      <div id="dlProgressBox" class="hidden" style="margin-top:14px">
-        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600">
+      <p id="sessionMeta">Review files before saving to your device.</p>
+      <div id="fileList" class="file-list"></div>
+      <div id="decisionRow" class="btn-row">
+        <button id="rejectBtn" class="btn btn-danger" type="button" onclick="rejectTransfer()">Reject</button>
+        <button id="acceptBtn" class="btn btn-primary" type="button" onclick="acceptAndDownload()">Accept &amp; Save</button>
+      </div>
+      <div id="dlProgressBox" class="hidden" aria-live="polite" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="summary-row">
           <span id="dlStatus">Preparing...</span>
           <span id="dlPercent">0%</span>
         </div>
         <div class="progress-wrap"><div id="dlBar" class="progress-bar"></div></div>
-        <div id="dlStats" style="font-size:12px;color:var(--muted)"></div>
+        <div id="dlStats" class="file-meta"></div>
+        <div class="btn-row">
+          <button id="dlCancelBtn" class="btn btn-danger btn-sm" type="button" onclick="cancelDownload()">Cancel Download</button>
+          <button id="dlRetryBtn" class="btn btn-secondary btn-sm hidden" type="button" onclick="acceptAndDownload()">Retry Download</button>
+        </div>
       </div>
     </div>
 
     <div id="uploadCard" class="card hidden">
-      <h2>Send Files to $escapedName</h2>
-      <p>Select files from this device to upload directly over local Wi-Fi.</p>
-      <input id="uploadInput" type="file" multiple />
-      <div id="uploadFileList"></div>
-      <button id="uploadStartBtn" class="btn btn-primary" onclick="startUpload()">Send Selected Files</button>
-      <div id="ulProgressBox" class="hidden" style="margin-top:14px">
-        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600">
+      <div class="summary-row">
+        <h2>Send Files to $escapedName</h2>
+        <span id="ulExpiryBadge" class="badge">Approved</span>
+      </div>
+      <p>Select one or more files to upload directly to $escapedName with SHA-256 verification.</p>
+      <input id="uploadInput" type="file" multiple class="hidden" aria-label="Choose files to upload" />
+      <div id="uploadDropzone" class="dropzone" tabindex="0" role="button" aria-label="Tap to choose or drag and drop files">
+        <strong>Tap to Select Files or Drag &amp; Drop</strong>
+        <span class="file-meta">Photos, videos, PDFs, ZIP archives, documents · up to 64 files</span>
+      </div>
+      <div id="uploadQueueBox" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="summary-row">
+          <span id="uploadSummary">0 files</span>
+          <div class="btn-row">
+            <button id="addMoreBtn" class="btn btn-secondary btn-sm" type="button" onclick="document.getElementById('uploadInput').click()">Add More</button>
+            <button id="clearQueueBtn" class="btn btn-secondary btn-sm" type="button" onclick="clearUploadQueue()">Clear All</button>
+          </div>
+        </div>
+        <div id="uploadFileList" class="file-list"></div>
+      </div>
+      <button id="uploadStartBtn" class="btn btn-primary" type="button" onclick="startUpload()" disabled>Select Files to Upload</button>
+      <div id="ulProgressBox" class="hidden" aria-live="polite" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="summary-row">
           <span id="ulStatus">Preparing...</span>
           <span id="ulPercent">0%</span>
         </div>
         <div class="progress-wrap"><div id="ulBar" class="progress-bar"></div></div>
-        <div id="ulStats" style="font-size:12px;color:var(--muted)"></div>
+        <div id="ulStats" class="file-meta"></div>
+        <div class="btn-row">
+          <button id="ulCancelBtn" class="btn btn-danger btn-sm" type="button" onclick="cancelActiveUpload()">Cancel Upload</button>
+          <button id="ulMoreBtn" class="btn btn-secondary btn-sm hidden" type="button" onclick="resetUploadAfterDone()">Send More Files</button>
+        </div>
       </div>
     </div>
 
@@ -204,11 +303,24 @@ object WebPortalHtml {
 <script>
 let authToken = null;
 let sessionFiles = [];
+let uploadQueue = [];
+let uploadAbort = null;
+let downloadAbort = null;
+let remainingSec = null;
+let expiryTicker = null;
+let pollTimer = null;
 const hostMode = '$safeMode';
+const MAX_BATCH = 64;
 
 function showError(msg) {
   const b = document.getElementById('errBox');
-  if (!msg) { b.style.display = 'none'; return; }
+  if (!msg) { b.style.display = 'none'; b.textContent = ''; return; }
+  b.textContent = msg;
+  b.style.display = 'block';
+}
+function showOk(msg) {
+  const b = document.getElementById('okBox');
+  if (!msg) { b.style.display = 'none'; b.textContent = ''; return; }
   b.textContent = msg;
   b.style.display = 'block';
 }
@@ -218,6 +330,12 @@ function fmtBytes(n) {
   if (n < 1073741824) return (n/1048576).toFixed(2) + ' MB';
   return (n/1073741824).toFixed(2) + ' GB';
 }
+function fmtDur(sec) {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m > 0 ? m + 'm ' + r + 's' : r + 's';
+}
 function detectPlatform() {
   const ua = navigator.userAgent || '';
   if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone Safari';
@@ -225,6 +343,46 @@ function detectPlatform() {
   if (/Windows/i.test(ua)) return 'Windows Browser';
   if (/Android/i.test(ua)) return 'Android Browser';
   return 'Web Browser';
+}
+function sanitizeName(name) {
+  return (name || 'file.bin').replace(/[\\\/]/g, '_').replace(/[:*?"<>|]/g, '_').slice(0, 120) || 'file.bin';
+}
+function dedupNames(names) {
+  const used = new Set();
+  return names.map((raw) => {
+    const clean = sanitizeName(raw);
+    const key = clean.toLowerCase();
+    if (!used.has(key)) { used.add(key); return clean; }
+    const dot = clean.lastIndexOf('.');
+    const stem = dot > 0 ? clean.slice(0, dot) : clean;
+    const ext = dot > 0 ? clean.slice(dot) : '';
+    let i = 1;
+    let cand = stem + ' (' + i + ')' + ext;
+    while (used.has(cand.toLowerCase())) { i += 1; cand = stem + ' (' + i + ')' + ext; }
+    used.add(cand.toLowerCase());
+    return cand;
+  });
+}
+function updateExpiry(sec) {
+  if (typeof sec === 'number') remainingSec = sec;
+  const label = remainingSec !== null ? 'Expires in ' + fmtDur(remainingSec) : 'Active';
+  ['waitExpiryBadge', 'rxExpiryBadge', 'ulExpiryBadge'].forEach((id) => {
+    const node = document.getElementById(id);
+    if (node && remainingSec !== null) node.textContent = label;
+  });
+  if (remainingSec !== null && !expiryTicker) {
+    expiryTicker = setInterval(() => {
+      if (remainingSec === null) return;
+      remainingSec = Math.max(0, remainingSec - 1);
+      ['waitExpiryBadge', 'rxExpiryBadge', 'ulExpiryBadge'].forEach((id) => {
+        const node = document.getElementById(id);
+        if (node) node.textContent = 'Expires in ' + fmtDur(remainingSec);
+      });
+      if (remainingSec <= 0) {
+        clearInterval(expiryTicker); expiryTicker = null;
+      }
+    }, 1000);
+  }
 }
 
 // Compact incremental SHA-256 for plain HTTP LAN contexts where crypto.subtle is unavailable
@@ -291,6 +449,15 @@ class Sha256Inc {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
+  const input = document.getElementById('uploadInput');
+  const dz = document.getElementById('uploadDropzone');
+  input.addEventListener('change', () => { addUploadFiles(input.files); input.value = ''; });
+  dz.addEventListener('click', () => input.click());
+  dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+  dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+  dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('dragover'); addUploadFiles(e.dataTransfer && e.dataTransfer.files); });
+
   const params = new URLSearchParams(window.location.search);
   const c = params.get('code');
   if (window.history && window.history.replaceState && window.location.search) {
@@ -302,8 +469,71 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 });
 
-async function verifyCode() {
+function addUploadFiles(fileList) {
+  if (!fileList || !fileList.length) return;
   showError('');
+  showOk('');
+  for (const f of Array.from(fileList)) {
+    if (uploadQueue.length >= MAX_BATCH) {
+      showError('Maximum ' + MAX_BATCH + ' files per transfer batch.');
+      break;
+    }
+    const exists = uploadQueue.some((x) => x.file.name === f.name && x.file.size === f.size && x.file.lastModified === f.lastModified);
+    if (!exists) {
+      uploadQueue.push({ id: Math.random().toString(36).slice(2, 9), file: f, safeName: sanitizeName(f.name) });
+    }
+  }
+  const names = dedupNames(uploadQueue.map((x) => x.file.name));
+  uploadQueue.forEach((x, idx) => { x.safeName = names[idx]; });
+  renderUploadQueue();
+}
+
+function removeUploadFile(id) {
+  uploadQueue = uploadQueue.filter((x) => x.id !== id);
+  const names = dedupNames(uploadQueue.map((x) => x.file.name));
+  uploadQueue.forEach((x, idx) => { x.safeName = names[idx]; });
+  renderUploadQueue();
+}
+
+function clearUploadQueue() {
+  uploadQueue = [];
+  renderUploadQueue();
+}
+
+function renderUploadQueue() {
+  const box = document.getElementById('uploadQueueBox');
+  const list = document.getElementById('uploadFileList');
+  const btn = document.getElementById('uploadStartBtn');
+  list.innerHTML = '';
+  if (!uploadQueue.length) {
+    box.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Select Files to Upload';
+    return;
+  }
+  box.classList.remove('hidden');
+  let total = 0;
+  uploadQueue.forEach((item) => {
+    total += item.file.size;
+    const row = document.createElement('div'); row.className = 'file-row';
+    const info = document.createElement('div'); info.className = 'file-info';
+    const nm = document.createElement('div'); nm.className = 'file-name'; nm.textContent = item.safeName;
+    const ext = item.safeName.includes('.') ? item.safeName.split('.').pop().toUpperCase() : 'FILE';
+    const mt = document.createElement('div'); mt.className = 'file-meta'; mt.textContent = fmtBytes(item.file.size) + ' · ' + ext;
+    info.append(nm, mt);
+    const rm = document.createElement('button'); rm.className = 'remove-btn'; rm.type = 'button';
+    rm.setAttribute('aria-label', 'Remove ' + item.safeName); rm.textContent = '×';
+    rm.onclick = () => removeUploadFile(item.id);
+    row.append(info, rm);
+    list.appendChild(row);
+  });
+  document.getElementById('uploadSummary').textContent = uploadQueue.length + ' file(s) · ' + fmtBytes(total) + ' total';
+  btn.disabled = false;
+  btn.textContent = 'Send ' + uploadQueue.length + ' File(s)';
+}
+
+async function verifyCode() {
+  showError(''); showOk('');
   const code = document.getElementById('codeInput').value.trim();
   if (!/^\d{6}$/.test(code)) { showError('Please enter a valid 6-digit code.'); return; }
   const btn = document.getElementById('connectBtn');
@@ -330,18 +560,48 @@ async function verifyCode() {
   }
 }
 
+async function cancelPairing() {
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  if (authToken) {
+    try {
+      const endpoint = hostMode === 'receive' ? '/api/v1/upload/cancel' : '/api/v1/receiver-action';
+      await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancel' })
+      });
+    } catch (_) {}
+  }
+  authToken = null;
+  document.getElementById('waitCard').classList.add('hidden');
+  document.getElementById('authCard').classList.remove('hidden');
+  const btn = document.getElementById('connectBtn');
+  btn.disabled = false; btn.textContent = 'Connect & Verify';
+}
+
 async function pollSession() {
   if (!authToken) return;
   try {
     const res = await fetch('/api/v1/session', { headers: { 'Authorization': 'Bearer ' + authToken } });
     const data = await res.json();
-    if (!res.ok) { showError(data.error || 'Session closed.'); return; }
+    if (!res.ok) {
+      document.getElementById('waitCard').classList.add('hidden');
+      document.getElementById('authCard').classList.remove('hidden');
+      document.getElementById('connectBtn').disabled = false;
+      document.getElementById('connectBtn').textContent = 'Connect & Verify';
+      showError(data.error || 'Session closed.');
+      return;
+    }
+    if (typeof data.remainingSec === 'number') updateExpiry(data.remainingSec);
     if (data.status === 'rejected' || data.status === 'cancelled' || data.status === 'expired') {
       document.getElementById('waitCard').classList.add('hidden');
+      document.getElementById('authCard').classList.remove('hidden');
+      document.getElementById('connectBtn').disabled = false;
+      document.getElementById('connectBtn').textContent = 'Connect & Verify';
       showError('Transfer was ' + data.status + ' by host.');
       return;
     }
-    if (!data.approved) { setTimeout(pollSession, 900); return; }
+    if (!data.approved) { pollTimer = setTimeout(pollSession, 900); return; }
     document.getElementById('waitCard').classList.add('hidden');
     if (hostMode === 'receive') {
       document.getElementById('uploadCard').classList.remove('hidden');
@@ -351,7 +611,7 @@ async function pollSession() {
       document.getElementById('receiveCard').classList.remove('hidden');
     }
   } catch (e) {
-    setTimeout(pollSession, 1400);
+    pollTimer = setTimeout(pollSession, 1400);
   }
 }
 
@@ -361,9 +621,8 @@ function renderIncomingFiles() {
   let total = 0;
   sessionFiles.forEach(f => {
     total += f.sizeBytes;
-    const row = document.createElement('div');
-    row.className = 'file-row';
-    const wrap = document.createElement('div');
+    const row = document.createElement('div'); row.className = 'file-row';
+    const wrap = document.createElement('div'); wrap.className = 'file-info';
     const nameEl = document.createElement('div'); nameEl.className = 'file-name'; nameEl.textContent = f.name;
     const metaEl = document.createElement('div'); metaEl.className = 'file-meta'; metaEl.textContent = fmtBytes(f.sizeBytes) + ' · ' + (f.mimeType || 'file');
     wrap.append(nameEl, metaEl);
@@ -378,73 +637,102 @@ async function rejectTransfer() {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'reject' })
-  });
+  }).catch(() => {});
   document.getElementById('decisionRow').classList.add('hidden');
   showError('Transfer rejected.');
 }
 
+async function cancelDownload() {
+  if (downloadAbort) downloadAbort.abort();
+  await fetch('/api/v1/receiver-action', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'cancel' })
+  }).catch(() => {});
+  document.getElementById('dlStatus').textContent = 'Download Cancelled';
+  document.getElementById('dlRetryBtn').classList.remove('hidden');
+}
+
 async function acceptAndDownload() {
+  showError(''); showOk('');
   document.getElementById('decisionRow').classList.add('hidden');
   document.getElementById('dlProgressBox').classList.remove('hidden');
-  await fetch('/api/v1/receiver-action', {
-    method: 'POST',
-    headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'accept' })
-  });
+  document.getElementById('dlRetryBtn').classList.add('hidden');
+  document.getElementById('dlCancelBtn').classList.remove('hidden');
+  downloadAbort = new AbortController();
 
-  const totalBytes = sessionFiles.reduce((a, f) => a + f.sizeBytes, 0);
-  let downloadedTotal = 0;
-  const startTime = Date.now();
+  try {
+    await fetch('/api/v1/receiver-action', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'accept' }),
+      signal: downloadAbort.signal
+    });
 
-  for (let i = 0; i < sessionFiles.length; i++) {
-    const f = sessionFiles[i];
-    document.getElementById('dlStatus').textContent = 'Downloading ' + f.name;
-    const res = await fetch('/api/v1/file/' + i, { headers: { 'Authorization': 'Bearer ' + authToken } });
-    if (!res.ok) { showError('Download failed for ' + f.name); return; }
+    const totalBytes = sessionFiles.reduce((a, f) => a + f.sizeBytes, 0);
+    let downloadedTotal = 0;
+    const startTime = Date.now();
+    const cleanNames = dedupNames(sessionFiles.map((x) => x.name));
 
-    const reader = res.body ? res.body.getReader() : null;
-    const chunks = [];
-    const hasher = new Sha256Inc();
-    let fileBytes = 0;
-    if (reader) {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        hasher.update(value);
-        fileBytes += value.byteLength;
-        const pct = totalBytes > 0 ? Math.min(100, Math.round(((downloadedTotal + fileBytes) / totalBytes) * 100)) : 100;
-        const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
-        const speed = Math.round((downloadedTotal + fileBytes) / elapsed);
-        document.getElementById('dlBar').style.width = pct + '%';
-        document.getElementById('dlPercent').textContent = pct + '%';
-        document.getElementById('dlStats').textContent = fmtBytes(downloadedTotal + fileBytes) + ' / ' + fmtBytes(totalBytes) + ' · ' + fmtBytes(speed) + '/s';
+    for (let i = 0; i < sessionFiles.length; i++) {
+      const f = sessionFiles[i];
+      const saveName = cleanNames[i] || f.name;
+      document.getElementById('dlStatus').textContent = 'Downloading ' + saveName;
+      const res = await fetch('/api/v1/file/' + i, {
+        headers: { 'Authorization': 'Bearer ' + authToken },
+        signal: downloadAbort.signal
+      });
+      if (!res.ok) throw new Error('Download failed for ' + saveName);
+
+      const reader = res.body ? res.body.getReader() : null;
+      const chunks = [];
+      const hasher = new Sha256Inc();
+      let fileBytes = 0;
+      if (reader) {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          hasher.update(value);
+          fileBytes += value.byteLength;
+          const pct = totalBytes > 0 ? Math.min(100, Math.round(((downloadedTotal + fileBytes) / totalBytes) * 100)) : 100;
+          const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
+          const speed = Math.round((downloadedTotal + fileBytes) / elapsed);
+          document.getElementById('dlBar').style.width = pct + '%';
+          document.getElementById('dlPercent').textContent = pct + '%';
+          document.getElementById('dlStats').textContent = fmtBytes(downloadedTotal + fileBytes) + ' / ' + fmtBytes(totalBytes) + ' · ' + fmtBytes(speed) + '/s';
+        }
+      } else {
+        const buf = new Uint8Array(await res.arrayBuffer());
+        chunks.push(buf); hasher.update(buf); fileBytes = buf.byteLength;
       }
-    } else {
-      const buf = new Uint8Array(await res.arrayBuffer());
-      chunks.push(buf); hasher.update(buf); fileBytes = buf.byteLength;
+      if (fileBytes !== f.sizeBytes) throw new Error('Incomplete file size for ' + saveName);
+      if (f.sha256 && hasher.hex().toLowerCase() !== f.sha256.toLowerCase()) {
+        throw new Error('SHA-256 integrity mismatch for ' + saveName);
+      }
+      const blob = new Blob(chunks, { type: f.mimeType || 'application/octet-stream' });
+      downloadedTotal += fileBytes;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = saveName;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
     }
-    if (fileBytes !== f.sizeBytes) { showError('Incomplete file size for ' + f.name); return; }
-    if (f.sha256 && hasher.hex().toLowerCase() !== f.sha256.toLowerCase()) {
-      showError('SHA-256 integrity mismatch for ' + f.name);
-      return;
-    }
-    const blob = new Blob(chunks, { type: f.mimeType || 'application/octet-stream' });
-    downloadedTotal += fileBytes;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = f.name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    await fetch('/api/v1/receiver-action', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'complete' })
+    });
+    document.getElementById('dlBar').style.width = '100%';
+    document.getElementById('dlPercent').textContent = '100%';
+    document.getElementById('dlStatus').textContent = 'Transfer Complete';
+    document.getElementById('dlCancelBtn').classList.add('hidden');
+    showOk('All ' + sessionFiles.length + ' file(s) passed SHA-256 verification and were saved.');
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    showError(err && err.message ? err.message : 'Download failed.');
+    document.getElementById('dlRetryBtn').classList.remove('hidden');
   }
-  await fetch('/api/v1/receiver-action', {
-    method: 'POST',
-    headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'complete' })
-  });
-  document.getElementById('dlBar').style.width = '100%';
-  document.getElementById('dlPercent').textContent = '100%';
-  document.getElementById('dlStatus').textContent = 'Transfer Complete';
 }
 
 async function computeFileSha(file) {
@@ -457,74 +745,131 @@ async function computeFileSha(file) {
   return h.hex();
 }
 
-async function startUpload() {
-  showError('');
-  const inputEl = document.getElementById('uploadInput');
-  const files = Array.from(inputEl.files || []);
-  if (!files.length) { showError('Select at least one file first.'); return; }
-  document.getElementById('uploadStartBtn').disabled = true;
-  document.getElementById('ulProgressBox').classList.remove('hidden');
-  document.getElementById('ulStatus').textContent = 'Computing SHA-256 checksums...';
-
-  const manifest = [];
-  for (const f of files) {
-    const sha = await computeFileSha(f);
-    manifest.push({ name: f.name, sizeBytes: f.size, mimeType: f.type || 'application/octet-stream', sha256: sha });
-  }
-  const initRes = await fetch('/api/v1/upload/init', {
+async function cancelActiveUpload() {
+  if (uploadAbort) uploadAbort.abort();
+  await fetch('/api/v1/upload/cancel', {
     method: 'POST',
     headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ protocolVersion: '1.0', files: manifest })
-  });
-  const initJson = await initRes.json().catch(() => ({}));
-  if (!initRes.ok) { showError(initJson.error || 'Upload init rejected.'); return; }
+    body: '{}'
+  }).catch(() => {});
+  document.getElementById('ulStatus').textContent = 'Upload Cancelled';
+  document.getElementById('ulCancelBtn').classList.add('hidden');
+  const btn = document.getElementById('uploadStartBtn');
+  btn.disabled = false; btn.textContent = 'Retry Upload (' + uploadQueue.length + ' File(s))';
+}
 
-  const totalBytes = files.reduce((a, f) => a + f.size, 0);
-  let uploadedTotal = 0;
-  const startTime = Date.now();
-  const chunkBytes = 262144;
+function resetUploadAfterDone() {
+  uploadQueue = [];
+  renderUploadQueue();
+  document.getElementById('ulProgressBox').classList.add('hidden');
+  document.getElementById('ulMoreBtn').classList.add('hidden');
+  document.getElementById('ulCancelBtn').classList.remove('hidden');
+  showError(''); showOk('');
+}
 
-  for (let i = 0; i < files.length; i++) {
-    const f = files[i];
-    document.getElementById('ulStatus').textContent = 'Sending ' + f.name;
-    for (let off = 0; off < f.size; off += chunkBytes) {
-      const slice = new Uint8Array(await f.slice(off, Math.min(f.size, off + chunkBytes)).arrayBuffer());
-      const chunkRes = await fetch('/api/v1/upload/chunk/' + i, {
-        method: 'POST',
-        headers: {
-          'Authorization': 'Bearer ' + authToken,
-          'Content-Type': 'application/octet-stream',
-          'X-Upload-Offset': String(off)
-        },
-        body: slice
-      });
-      if (!chunkRes.ok) {
-        const cj = await chunkRes.json().catch(() => ({}));
-        showError(cj.error || 'Chunk upload failed.');
-        return;
-      }
-      uploadedTotal += slice.byteLength;
-      const pct = totalBytes > 0 ? Math.min(100, Math.round((uploadedTotal / totalBytes) * 100)) : 100;
-      const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
-      const speed = Math.round(uploadedTotal / elapsed);
-      document.getElementById('ulBar').style.width = pct + '%';
-      document.getElementById('ulPercent').textContent = pct + '%';
-      document.getElementById('ulStats').textContent = fmtBytes(uploadedTotal) + ' / ' + fmtBytes(totalBytes) + ' · ' + fmtBytes(speed) + '/s';
+async function startUpload() {
+  showError(''); showOk('');
+  if (!uploadQueue.length) { showError('Select at least one file first.'); return; }
+  const btn = document.getElementById('uploadStartBtn');
+  btn.disabled = true;
+  document.getElementById('ulProgressBox').classList.remove('hidden');
+  document.getElementById('ulMoreBtn').classList.add('hidden');
+  document.getElementById('ulCancelBtn').classList.remove('hidden');
+  document.getElementById('ulBar').style.width = '0%';
+  document.getElementById('ulPercent').textContent = '0%';
+  document.getElementById('ulStatus').textContent = 'Computing SHA-256 checksums...';
+  uploadAbort = new AbortController();
+
+  try {
+    const manifest = [];
+    for (let i = 0; i < uploadQueue.length; i++) {
+      const item = uploadQueue[i];
+      document.getElementById('ulStats').textContent = 'Hashing ' + (i + 1) + ' / ' + uploadQueue.length + ': ' + item.safeName;
+      const sha = await computeFileSha(item.file);
+      manifest.push({ name: item.safeName, sizeBytes: item.file.size, mimeType: item.file.type || 'application/octet-stream', sha256: sha });
     }
-    const finRes = await fetch('/api/v1/upload/finish/' + i, {
+    const initRes = await fetch('/api/v1/upload/init', {
       method: 'POST',
       headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sha256: manifest[i].sha256 })
+      body: JSON.stringify({ protocolVersion: '1.0', files: manifest }),
+      signal: uploadAbort.signal
     });
-    const finJson = await finRes.json().catch(() => ({}));
-    if (!finRes.ok || !finJson.verified) {
-      showError(finJson.error || 'Receiver SHA-256 verification failed.');
-      return;
+    const initJson = await initRes.json().catch(() => ({}));
+    if (!initRes.ok) throw new Error(initJson.error || 'Upload init rejected.');
+
+    const totalBytes = uploadQueue.reduce((a, x) => a + x.file.size, 0);
+    let uploadedTotal = 0;
+    const startTime = Date.now();
+    const chunkBytes = Math.min(262144, initJson.maxChunkBytes || 262144);
+
+    for (let i = 0; i < uploadQueue.length; i++) {
+      const f = uploadQueue[i].file;
+      const safeName = uploadQueue[i].safeName;
+      document.getElementById('ulStatus').textContent = 'Sending ' + safeName;
+      let off = 0;
+      let resyncAttempts = 0;
+      while (off < f.size) {
+        const slice = new Uint8Array(await f.slice(off, Math.min(f.size, off + chunkBytes)).arrayBuffer());
+        const chunkRes = await fetch('/api/v1/upload/chunk/' + i, {
+          method: 'POST',
+          headers: {
+            'Authorization': 'Bearer ' + authToken,
+            'Content-Type': 'application/octet-stream',
+            'X-Upload-Offset': String(off)
+          },
+          body: slice,
+          signal: uploadAbort.signal
+        });
+        if (chunkRes.status === 409) {
+          const cj = await chunkRes.json().catch(() => ({}));
+          if (typeof cj.expectedOffset === 'number' && cj.expectedOffset >= 0 && cj.expectedOffset <= f.size && resyncAttempts < 3) {
+            const delta = cj.expectedOffset - off;
+            off = cj.expectedOffset;
+            uploadedTotal = Math.max(0, uploadedTotal + delta);
+            resyncAttempts += 1;
+            continue;
+          }
+          throw new Error(cj.error || 'Chunk offset conflict.');
+        }
+        if (!chunkRes.ok) {
+          const cj = await chunkRes.json().catch(() => ({}));
+          throw new Error(cj.error || 'Chunk upload failed.');
+        }
+        resyncAttempts = 0;
+        off += slice.byteLength;
+        uploadedTotal += slice.byteLength;
+        const pct = totalBytes > 0 ? Math.min(100, Math.round((uploadedTotal / totalBytes) * 100)) : 100;
+        const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
+        const speed = Math.round(uploadedTotal / elapsed);
+        document.getElementById('ulBar').style.width = pct + '%';
+        document.getElementById('ulPercent').textContent = pct + '%';
+        document.getElementById('ulStats').textContent = fmtBytes(uploadedTotal) + ' / ' + fmtBytes(totalBytes) + ' · ' + fmtBytes(speed) + '/s';
+      }
+      const finRes = await fetch('/api/v1/upload/finish/' + i, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + authToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sha256: manifest[i].sha256 }),
+        signal: uploadAbort.signal
+      });
+      const finJson = await finRes.json().catch(() => ({}));
+      if (!finRes.ok || !finJson.verified) {
+        throw new Error(finJson.error || 'Receiver SHA-256 verification failed.');
+      }
     }
+    document.getElementById('ulBar').style.width = '100%';
+    document.getElementById('ulPercent').textContent = '100%';
+    document.getElementById('ulStatus').textContent = 'All Files Verified & Saved';
+    document.getElementById('ulCancelBtn').classList.add('hidden');
+    document.getElementById('ulMoreBtn').classList.remove('hidden');
+    btn.textContent = 'Uploaded ' + uploadQueue.length + ' File(s)';
+    showOk('All ' + uploadQueue.length + ' file(s) passed SHA-256 verification and were saved on ' + '$escapedName' + '.');
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    showError(err && err.message ? err.message : 'Upload failed.');
+    btn.disabled = false;
+    btn.textContent = 'Retry Upload (' + uploadQueue.length + ' File(s))';
+    document.getElementById('ulCancelBtn').classList.add('hidden');
   }
-  document.getElementById('ulBar').style.width = '100%';
-  document.getElementById('ulPercent').textContent = '100%';
-  document.getElementById('ulStatus').textContent = 'All Files Verified & Saved';
 }
 </script>
 </body>

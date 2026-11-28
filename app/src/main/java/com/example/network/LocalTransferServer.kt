@@ -318,6 +318,16 @@ class LocalTransferServer(
                     )
                 }
 
+                method == "GET" && (path == "/droplink-logo.svg" || path == "/favicon.svg") -> {
+                    sendResponse(
+                        output,
+                        200,
+                        "image/svg+xml; charset=utf-8",
+                        WebPortalHtml.logoSvg().toByteArray(Charsets.UTF_8),
+                        allowedOrigin
+                    )
+                }
+
                 method == "GET" && (path == "/api/v1/info" || path == "/api/info") -> {
                     val active = securityManager.isActive && !securityManager.isExpired()
                     val jsonStr = """{"protocolVersion":${jsonQuote(PROTOCOL_VERSION)},"deviceName":${jsonQuote(deviceName)},"platform":"Android","mode":${jsonQuote(serverMode)},"active":$active,"remainingSec":${securityManager.remainingExpirySeconds()}}"""

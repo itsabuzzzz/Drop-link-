@@ -119,11 +119,15 @@ class DropLinkUnitTest {
     }
 
     @Test
-    fun webPortal_rendersEscapedDeviceName_v1Endpoints_andPwaManifest() {
+    fun webPortal_rendersEscapedDeviceName_v1Endpoints_queueControls_andPwaManifest() {
         val html = WebPortalHtml.buildHtml("Pixel <Test>", "receive")
         assertTrue(html.contains("Pixel &lt;Test&gt;"))
         assertTrue(html.contains("/api/v1/auth"))
         assertTrue(html.contains("/api/v1/upload/init"))
+        assertTrue(html.contains("uploadFileList"))
+        assertTrue(html.contains("clearUploadQueue"))
+        assertTrue(html.contains("cancelActiveUpload"))
+        assertTrue(html.contains("/droplink-logo.svg"))
         assertTrue(html.contains("hello.ahmad.digital@gmail.com"))
         assertTrue(html.contains("history.replaceState"))
         assertTrue(html.contains("/manifest.webmanifest"))
@@ -131,6 +135,11 @@ class DropLinkUnitTest {
         val manifest = WebPortalHtml.manifestJson()
         assertTrue(manifest.contains("DropLink"))
         assertTrue(manifest.contains("standalone"))
+        assertTrue(manifest.contains("/droplink-logo.svg"))
+
+        val svg = WebPortalHtml.logoSvg()
+        assertTrue(svg.contains("<svg"))
+        assertTrue(svg.contains("dlPlane"))
     }
 
     @Test
@@ -197,6 +206,17 @@ class DropLinkUnitTest {
             assertEquals("https://itsabuzzzz.github.io", okOriginResp.header("Access-Control-Allow-Origin"))
             assertEquals("nosniff", okOriginResp.header("X-Content-Type-Options"))
             okOriginResp.close()
+
+            // Official DropLink SVG logo served locally
+            val logoResp = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/droplink-logo.svg")
+                    .build()
+            ).execute()
+            assertEquals(200, logoResp.code)
+            assertTrue(logoResp.header("Content-Type")?.contains("image/svg+xml") == true)
+            assertTrue(logoResp.body?.string().orEmpty().contains("<svg"))
+            logoResp.close()
 
             // Private Network Access preflight allows trusted origin cleanly
             val pnaPreflight = http.newCall(
