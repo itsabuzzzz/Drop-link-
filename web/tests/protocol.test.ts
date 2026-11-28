@@ -13,6 +13,10 @@ import {
   parseHostPort,
   sanitizeFileName
 } from '../src/protocol';
+import {
+  extractSha256FromReleaseBody,
+  parseGitHubReleasePayload
+} from '../src/release';
 import { Sha256, sha256Hex } from '../src/sha256';
 
 describe('Sha256 pure-TS incremental implementation', () => {
@@ -533,6 +537,60 @@ describe('Browser permissions, network probe & capability checks', () => {
     ).toEqual(['report.pdf', 'report (1).pdf', 'REPORT (2).pdf', 'photo.jpg']);
   });
 });
+
+describe('GitHub Release APK metadata parser', () => {
+  it('extracts verified APK download URL and SHA-256 checksum from valid release', () => {
+    const checksum = 'a'.repeat(64);
+    const parsed = parseGitHubReleasePayload({
+      tag_name: 'v1.0.0',
+      name: 'DropLink v1.0.0',
+      html_url: 'https://github.com/itsabuzzzz/Drop-link-/releases/tag/v1.0.0',
+      body: `SHA-256: \`${checksum}\``,
+      draft: false,
+      assets: [
+        {
+          name: 'DropLink-v1.0.0-debug.apk',
+          size: 22123456,
+          browser_download_url:
+            'https://github.com/itsabuzzzz/Drop-link-/releases/download/v1.0.0/DropLink-v1.0.0-debug.apk'
+        }
+      ]
+    });
+
+    expect(parsed.status).toBe('available');
+    expect(parsed.tagName).toBe('v1.0.0');
+    expect(parsed.apkUrl).toBe(
+      'https://github.com/itsabuzzzz/Drop-link-/releases/download/v1.0.0/DropLink-v1.0.0-debug.apk'
+    );
+    expect(parsed.apkSizeBytes).toBe(22123456);
+    expect(parsed.sha256).toBe(checksum);
+  });
+
+  it('does not invent an APK URL when release has no APK asset or is draft', () => {
+    const noAsset = parseGitHubReleasePayload({
+      tag_name: 'v1.0.0',
+      html_url: 'https://github.com/itsabuzzzz/Drop-link-/releases/tag/v1.0.0',
+      assets: []
+    });
+    expect(noAsset.status).toBe('unpublished');
+    expect(noAsset.apkUrl).toBeNull();
+
+    const draft = parseGitHubReleasePayload({
+      tag_name: 'v1.0.1',
+      draft: true,
+      assets: [
+        {
+          name: 'DropLink.apk',
+          browser_download_url: 'https://github.com/itsabuzzzz/Drop-link-/releases/download/v1.0.1/DropLink.apk'
+        }
+      ]
+    });
+    expect(draft.status).toBe('unpublished');
+    expect(draft.apkUrl).toBeNull();
+    expect(extractSha256FromReleaseBody('no hash here')).toBeNull();
+  });
+});
+
 
 
 

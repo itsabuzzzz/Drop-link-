@@ -34,6 +34,14 @@ gradle :app:assembleDebug
 
 Output path: `app/build/outputs/apk/debug/app-debug.apk`.
 
+### Automated GitHub Release APK Publishing
+
+The workflow `.github/workflows/release-android.yml` triggers on version tags (`v*`) or manual `workflow_dispatch`:
+1. Runs `./gradlew :app:testDebugUnitTest --no-daemon` and `./gradlew :app:assembleDebug --no-daemon`.
+2. Verifies `app/build/outputs/apk/debug/app-debug.apk`, generates `DropLink-<tag>-debug.apk` and `DropLink-<tag>-debug.apk.sha256`.
+3. Publishes a permanent GitHub Release containing version number, APK attachment, SHA-256 checksum, release notes, and installation instructions.
+
+
 ## 3. Signed Release APK / Play Store AAB
 
 > **Note:** No release APK or `.aab` was fabricated in this repository because private signing credentials (`my-upload-key.jks`, `STORE_PASSWORD`, `KEY_PASSWORD`) are intentionally excluded from source control.

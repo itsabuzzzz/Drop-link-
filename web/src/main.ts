@@ -30,6 +30,11 @@ import {
   parseHostPort
 } from './protocol';
 import { QrScannerSession, startQrScanner } from './qrScanner';
+import {
+  AndroidReleaseInfo,
+  GITHUB_RELEASES_PAGE_URL,
+  fetchLatestAndroidRelease
+} from './release';
 
 type Screen = 'home' | 'send' | 'receive' | 'history' | 'settings';
 type ReceiveStep = 'connect' | 'waiting' | 'preview' | 'downloading' | 'completed';
@@ -92,6 +97,7 @@ interface AppState {
   results: CompletedFileResult[];
   uploadResults: UploadCompletedResult[];
   history: HistoryEntry[];
+  androidRelease: AndroidReleaseInfo;
 }
 
 const client = new DropLinkWebClient();
@@ -179,8 +185,30 @@ const state: AppState = {
   isPaused: false,
   results: [],
   uploadResults: [],
-  history: readHistory()
+  history: readHistory(),
+  androidRelease: {
+    status: 'loading',
+    tagName: null,
+    releaseTitle: null,
+    releaseUrl: GITHUB_RELEASES_PAGE_URL,
+    apkUrl: null,
+    apkName: null,
+    apkSizeBytes: null,
+    sha256: null,
+    message: 'Checking GitHub Releases for the latest signed Android APK...'
+  }
 };
+
+async function refreshAndroidReleaseStatus(): Promise<void> {
+  state.androidRelease = {
+    ...state.androidRelease,
+    status: 'loading',
+    message: 'Checking GitHub Releases for the latest Android APK...'
+  };
+  render();
+  state.androidRelease = await fetchLatestAndroidRelease();
+  render();
+}
 
 async function refreshPassivePermissions(): Promise<void> {
   state.cameraPerm = await queryCameraPermission();
@@ -456,14 +484,110 @@ function renderHome(): HTMLElement {
     )
   );
 
+  const rel = state.androidRelease;
+  const relBadge =
+    rel.status === 'available'
+      ? { label: `Verified ${rel.tagName ?? 'Release'}`, cls: 'badge badge-ok' }
+      : rel.status === 'loading'
+        ? { label: 'Checking...', cls: 'badge' }
+        : { label: 'GitHub Releases', cls: 'badge badge-warn' };
+
+  const downloadCard = el(
+    'section',
+    { className: 'glass-card download-card stack' },
+    el(
+      'div',
+      { className: 'download-head' },
+      el(
+        'div',
+        { className: 'brand-about-row' },
+        el('img', {
+          className: 'brand-about-logo',
+          src: LOGO_SRC,
+          alt: 'DropLink Android App logo',
+          width: '48',
+          height: '48'
+        }),
+        el(
+          'div',
+          undefined,
+          el('h2', undefined, 'Download Android App'),
+          el(
+            'p',
+            { className: 'muted' },
+            rel.status === 'available' && rel.apkSizeBytes
+              ? `${rel.apkName ?? 'DropLink.apk'} · ${formatBytes(rel.apkSizeBytes)} · Android 7.0+`
+              : rel.message
+          )
+        )
+      ),
+      el('span', { className: relBadge.cls }, relBadge.label)
+    ),
+    rel.sha256
+      ? el('div', { className: 'mono-chip' }, `APK SHA-256: ${rel.sha256}`)
+      : null,
+    el(
+      'div',
+      { className: 'btn-row' },
+      rel.status === 'available' && rel.apkUrl
+        ? el(
+            'a',
+            {
+              className: 'btn btn-primary',
+              href: rel.apkUrl,
+              download: rel.apkName ?? 'DropLink.apk',
+              rel: 'noopener noreferrer'
+            },
+            `Download Android App (${rel.tagName ?? 'APK'})`
+          )
+        : el(
+            'a',
+            {
+              className: 'btn btn-primary',
+              href: rel.releaseUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer'
+            },
+            'Download Android App (Releases)'
+          ),
+      rel.status === 'available'
+        ? el(
+            'a',
+            {
+              className: 'btn btn-glass',
+              href: rel.releaseUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer'
+            },
+            'Release Notes'
+          )
+        : el(
+            'button',
+            {
+              className: 'btn btn-glass',
+              onClick: () => void refreshAndroidReleaseStatus()
+            },
+            'Refresh Release Check'
+          )
+    )
+  );
+
   const shortcutsCard = el(
     'section',
     { className: 'glass-card stack' },
-    el('h2', undefined, 'Shortcuts & Support'),
+    el('h2', undefined, 'History, Settings & Support'),
     el(
       'p',
       { className: 'muted' },
-      `${state.history.length} verified transfer(s) in local browser history. Manage camera, local network, and optional notification permissions anytime.`
+      `${state.history.length} verified transfer(s) in local browser history. Need help? `,
+      el(
+        'a',
+        {
+          className: 'support-link',
+          href: `mailto:${SUPPORT_EMAIL}`
+        },
+        SUPPORT_EMAIL
+      )
     ),
     el(
       'div',
@@ -482,7 +606,7 @@ function renderHome(): HTMLElement {
           className: 'btn btn-glass',
           onClick: () => navigateTo('settings')
         },
-        'Permissions & Help'
+        'Settings & Permissions'
       )
     )
   );
@@ -491,6 +615,7 @@ function renderHome(): HTMLElement {
     'main',
     { className: 'stack' },
     actions,
+    downloadCard,
     el('div', { className: 'home-secondary' }, privacyCard, shortcutsCard)
   );
 }
@@ -1956,6 +2081,37 @@ function renderSettingsScreen(): HTMLElement {
     el(
       'div',
       { className: 'support-box' },
+      el('strong', { style: 'font-size:13.5px;' }, 'Android Companion App'),
+      el('div', { className: 'footer-note' }, state.androidRelease.message),
+      el(
+        'div',
+        { className: 'btn-row' },
+        state.androidRelease.status === 'available' && state.androidRelease.apkUrl
+          ? el(
+              'a',
+              {
+                className: 'btn btn-primary btn-sm',
+                href: state.androidRelease.apkUrl,
+                download: state.androidRelease.apkName ?? 'DropLink.apk',
+                rel: 'noopener noreferrer'
+              },
+              `Download Android App (${state.androidRelease.tagName ?? 'APK'})`
+            )
+          : el(
+              'a',
+              {
+                className: 'btn btn-glass btn-sm',
+                href: state.androidRelease.releaseUrl,
+                target: '_blank',
+                rel: 'noopener noreferrer'
+              },
+              'Open GitHub Releases'
+            )
+      )
+    ),
+    el(
+      'div',
+      { className: 'support-box' },
       el('strong', { style: 'font-size:13.5px;' }, 'Install DropLink PWA'),
       el(
         'div',
@@ -2100,6 +2256,7 @@ applyTheme(state.theme);
 hydrateFromLocation();
 render();
 void refreshPassivePermissions();
+void refreshAndroidReleaseStatus();
 
 if (typeof window !== 'undefined' && window.matchMedia) {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
