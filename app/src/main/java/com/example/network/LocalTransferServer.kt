@@ -268,8 +268,11 @@ class LocalTransferServer(
                 return
             }
 
+            val allowPrivateNetwork =
+                headers["access-control-request-private-network"]?.equals("true", ignoreCase = true) == true
+
             if (method == "OPTIONS") {
-                sendResponse(output, 204, "text/plain", ByteArray(0), allowedOrigin)
+                sendResponse(output, 204, "text/plain", ByteArray(0), allowedOrigin, allowPrivateNetwork)
                 return
             }
 
@@ -395,7 +398,7 @@ class LocalTransferServer(
                     } else {
                         "[]"
                     }
-                    val jsonStr = """{"protocolVersion":${jsonQuote(PROTOCOL_VERSION)},"status":${jsonQuote(statusStr)},"approved":${peer.approved},"deviceName":${jsonQuote(deviceName)},"files":$filesJsonArray}"""
+                    val jsonStr = """{"protocolVersion":${jsonQuote(PROTOCOL_VERSION)},"status":${jsonQuote(statusStr)},"approved":${peer.approved},"mode":${jsonQuote(serverMode)},"remainingSec":${securityManager.remainingExpirySeconds()},"deviceName":${jsonQuote(deviceName)},"files":$filesJsonArray}"""
                     sendJson(output, 200, jsonStr, allowedOrigin)
                 }
 
@@ -1145,7 +1148,8 @@ class LocalTransferServer(
         code: Int,
         contentType: String,
         body: ByteArray,
-        allowedOrigin: String?
+        allowedOrigin: String?,
+        allowPrivateNetwork: Boolean = false
     ) {
         val reason = when (code) {
             200 -> "OK"
@@ -1178,6 +1182,9 @@ class LocalTransferServer(
                 append("Access-Control-Allow-Headers: Authorization, Content-Type, Range, X-Upload-Offset\r\n")
                 append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
                 append("Access-Control-Expose-Headers: Content-Range, Content-Length, X-File-SHA256\r\n")
+                if (allowPrivateNetwork) {
+                    append("Access-Control-Allow-Private-Network: true\r\n")
+                }
             }
             append("Connection: close\r\n\r\n")
         }

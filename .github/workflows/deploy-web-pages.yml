@@ -43,6 +43,7 @@ jobs:
           test -f dist/.nojekyll
           test -f dist/sw.js
           test -f dist/manifest.webmanifest
+          test -f dist/droplink-logo.svg
           test -f dist/droplink-logo.png
           test -f dist/droplink-logo-192.png
           test -f dist/favicon-32.png

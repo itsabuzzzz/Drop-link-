@@ -34,6 +34,8 @@ export interface SessionPollResponse {
   status: 'pending' | 'approved' | 'paused' | 'cancelled' | 'rejected' | 'expired';
   approved: boolean;
   deviceName: string;
+  mode?: 'send' | 'receive' | string;
+  remainingSec?: number;
   files: RemoteFileMeta[];
 }
 
@@ -106,7 +108,14 @@ export function isPrivateLanIpv4(rawHost: string): boolean {
 export function sanitizeFileName(name: string): string {
   const leaf = name.split('/').pop()?.split('\\').pop() ?? 'droplink_file';
   const cleaned = leaf.replace(/[^a-zA-Z0-9._\- ()]/g, '_').replace(/^\.+/, '');
-  return cleaned.length > 0 ? cleaned.slice(0, 120) : 'droplink_file';
+  if (cleaned.length === 0) return 'droplink_file';
+  if (cleaned.length <= 120) return cleaned;
+  const dot = cleaned.lastIndexOf('.');
+  if (dot > 0 && cleaned.length - dot <= 16) {
+    const ext = cleaned.slice(dot);
+    return `${cleaned.slice(0, 120 - ext.length)}${ext}`;
+  }
+  return cleaned.slice(0, 120);
 }
 
 export function parseHostPort(rawInput: string): { host: string; port: number; baseUrl: string } | null {
@@ -150,6 +159,25 @@ export function parseDropLinkUrl(rawUrl: string): ParsedConnectionTarget | null 
   } catch {
     return null;
   }
+}
+
+export function buildDropLinkQrUrl(opts: {
+  host: string;
+  port?: number;
+  code: string;
+  sessionId?: string;
+  mode?: 'send' | 'receive';
+}): string | null {
+  const host = opts.host.trim();
+  if (!isPrivateLanIpv4(host)) return null;
+  const port = opts.port ?? DEFAULT_PORT;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const code = opts.code.trim();
+  if (!/^\d{6}$/.test(code)) return null;
+  const sid = opts.sessionId?.trim().slice(0, 12) ?? '';
+  const modePart = opts.mode === 'receive' ? '&mode=receive' : '';
+  const sidPart = sid ? `&sid=${encodeURIComponent(sid)}` : '';
+  return `http://${host}:${port}/?v=1${modePart}${sidPart}&code=${code}`;
 }
 
 export function detectMixedContentRestriction(
@@ -317,6 +345,8 @@ export class DropLinkWebClient {
       status: body.status ?? 'pending',
       approved: Boolean(body.approved),
       deviceName: body.deviceName ?? 'DropLink Sender',
+      mode: typeof body.mode === 'string' ? body.mode : undefined,
+      remainingSec: typeof body.remainingSec === 'number' ? body.remainingSec : undefined,
       files: Array.isArray(body.files)
         ? body.files.map((f, idx) => ({
             index: typeof f.index === 'number' ? f.index : idx,

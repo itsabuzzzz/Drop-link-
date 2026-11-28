@@ -1,13 +1,19 @@
 {
   "name": "DropLink",
   "short_name": "DropLink",
-  "description": "Direct local Wi-Fi file sharing with Liquid Glass design and SHA-256 verification.",
+  "description": "Direct local Wi-Fi file sharing with SHA-256 verification and zero cloud uploads.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#F7F9FC",
+  "background_color": "#060D1A",
   "theme_color": "#0A84FF",
   "icons": [
+    {
+      "src": "./droplink-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
     {
       "src": "./droplink-logo-192.png",
       "sizes": "192x192",

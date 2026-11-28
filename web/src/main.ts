@@ -1,4 +1,5 @@
 import './styles.css';
+import { UiIconName, createUiIcon } from './icons';
 import {
   CameraPermState,
   LocalNetCheckState,
@@ -18,6 +19,7 @@ import {
   DropLinkWebClient,
   PROTOCOL_VERSION,
   RemoteFileMeta,
+  SenderInfo,
   UPLOAD_CHUNK_BYTES,
   UploadCompletedResult,
   UploadFileMetadata,
@@ -35,11 +37,22 @@ import {
   GITHUB_RELEASES_PAGE_URL,
   fetchLatestAndroidRelease
 } from './release';
+import {
+  QueuedFileItem,
+  SendStep,
+  addFilesToQueue,
+  canTransitionToSendPairing,
+  getFileKindAndExtension,
+  isSessionExpiredState,
+  nextSendStepAfterQueueChange,
+  parseManualEndpointInput,
+  removeFileFromQueue,
+  summarizeQueue
+} from './transferState';
 
 type Screen = 'home' | 'send' | 'receive' | 'history' | 'settings';
 type ReceiveStep = 'connect' | 'waiting' | 'preview' | 'downloading' | 'completed';
-type SendStep = 'select' | 'waiting' | 'uploading' | 'completed';
-type ThemeMode = 'system' | 'light' | 'dark';
+type ThemeMode = 'dark' | 'light' | 'system';
 
 const THEME_STORAGE_KEY = 'droplink_theme_mode';
 const PEER_NAME_STORAGE_KEY = 'droplink_peer_name';
@@ -47,7 +60,7 @@ const LAST_HOST_STORAGE_KEY = 'droplink_last_host';
 const HISTORY_STORAGE_KEY = 'droplink_transfer_history';
 const SUPPORT_EMAIL = 'hello.ahmad.digital@gmail.com';
 const MAX_HISTORY_ENTRIES = 40;
-const LOGO_SRC = './droplink-logo-192.png';
+const LOGO_SRC = './droplink-logo.svg';
 
 interface HistoryEntry {
   id: string;
@@ -58,13 +71,6 @@ interface HistoryEntry {
   fileNames: string[];
   timestampMs: number;
   verified: boolean;
-}
-
-interface SelectedLocalFile {
-  id: string;
-  file: File;
-  safeName: string;
-  mimeType: string;
 }
 
 interface AppState {
@@ -83,12 +89,14 @@ interface AppState {
   notifPerm: NotificationPermState;
   localNetState: LocalNetCheckState;
   localNetMessage: string;
+  connectedPeer: SenderInfo | null;
+  sessionExpiresAtMs: number | null;
   permissionHelpOpen: boolean;
   storageWarning: string;
   storageBlockedError: string;
   senderName: string;
   files: RemoteFileMeta[];
-  selectedFiles: SelectedLocalFile[];
+  selectedFiles: QueuedFileItem<File>[];
   isDragging: boolean;
   progressPct: number;
   progressLabel: string;
@@ -102,11 +110,12 @@ interface AppState {
 
 const client = new DropLinkWebClient();
 let pollTimer: number | null = null;
+let expiryTimer: number | null = null;
 let scannerSession: QrScannerSession | null = null;
 
 function readSavedTheme(): ThemeMode {
   const raw = localStorage.getItem(THEME_STORAGE_KEY);
-  return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system';
+  return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'dark';
 }
 
 function readHistory(): HistoryEntry[] {
@@ -144,7 +153,7 @@ function appendHistoryEntry(entry: Omit<HistoryEntry, 'id'>): void {
   try {
     localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // Ignore storage quota errors cleanly
+    // Ignore storage quota errors
   }
 }
 
@@ -159,7 +168,7 @@ function applyTheme(mode: ThemeMode): void {
 const state: AppState = {
   screen: 'home',
   receiveStep: 'connect',
-  sendStep: 'select',
+  sendStep: 'files',
   theme: readSavedTheme(),
   peerName: localStorage.getItem(PEER_NAME_STORAGE_KEY) || detectBrowserPlatform(),
   hostInput: localStorage.getItem(LAST_HOST_STORAGE_KEY) || '',
@@ -171,7 +180,9 @@ const state: AppState = {
   cameraPerm: 'not-requested',
   notifPerm: getNotificationPermission(),
   localNetState: 'idle',
-  localNetMessage: 'Not checked yet. Enter a local Wi-Fi IP or tap Check Connection.',
+  localNetMessage: 'Ready. Enter or scan a local Wi-Fi DropLink device to verify connectivity.',
+  connectedPeer: null,
+  sessionExpiresAtMs: null,
   permissionHelpOpen: false,
   storageWarning: '',
   storageBlockedError: '',
@@ -195,25 +206,116 @@ const state: AppState = {
     apkName: null,
     apkSizeBytes: null,
     sha256: null,
-    message: 'Checking GitHub Releases for the latest signed Android APK...'
+    message: 'Checking GitHub Releases for the latest Android APK...'
   }
 };
 
-async function refreshAndroidReleaseStatus(): Promise<void> {
-  state.androidRelease = {
-    ...state.androidRelease,
-    status: 'loading',
-    message: 'Checking GitHub Releases for the latest Android APK...'
-  };
-  render();
+function getRemainingSessionSec(): number | null {
+  if (!state.sessionExpiresAtMs) return null;
+  return Math.max(0, Math.ceil((state.sessionExpiresAtMs - Date.now()) / 1000));
+}
+
+function setSessionRemainingSeconds(remainingSec: number | null | undefined): void {
+  if (typeof remainingSec === 'number' && remainingSec > 0) {
+    state.sessionExpiresAtMs = Date.now() + remainingSec * 1000;
+    startExpiryTicker();
+  } else if (remainingSec === 0) {
+    state.sessionExpiresAtMs = Date.now();
+  }
+}
+
+function clearPeerSessionState(): void {
+  stopPolling();
+  stopExpiryTicker();
+  client.clearSession();
+  state.connectedPeer = null;
+  state.sessionExpiresAtMs = null;
+  state.localNetState = 'idle';
+  state.localNetMessage = 'Session cleared. Scan a QR code or enter a local Wi-Fi IP to connect.';
+}
+
+function stopExpiryTicker(): void {
+  if (expiryTimer !== null) {
+    window.clearInterval(expiryTimer);
+    expiryTimer = null;
+  }
+}
+
+function startExpiryTicker(): void {
+  if (expiryTimer !== null) return;
+  expiryTimer = window.setInterval(() => {
+    const rem = getRemainingSessionSec();
+    const expiryEl = document.getElementById('sessionExpiryText');
+    if (rem === null) {
+      stopExpiryTicker();
+      return;
+    }
+    if (rem <= 0) {
+      stopExpiryTicker();
+      stopPolling();
+      client.clearSession();
+      state.connectedPeer = null;
+      state.sessionExpiresAtMs = null;
+      state.localNetState = 'unavailable';
+      state.errorMsg = 'Pairing session expired. Generate a fresh QR code or 6-digit code on the Android device.';
+      if (state.sendStep === 'waiting') {
+        state.sendStep = state.selectedFiles.length > 0 ? 'pair' : 'files';
+      }
+      if (state.receiveStep === 'waiting' || state.receiveStep === 'preview') {
+        state.receiveStep = 'connect';
+      }
+      render();
+      return;
+    }
+    if (expiryEl) {
+      expiryEl.textContent = `Expires in ${formatDuration(rem)}`;
+    }
+  }, 1000);
+}
+
+async function refreshAndroidReleaseStatus(fromUserClick = false): Promise<void> {
+  if (fromUserClick) {
+    state.androidRelease = {
+      ...state.androidRelease,
+      status: 'loading',
+      message: 'Checking GitHub Releases for the latest Android APK...'
+    };
+    updateReleaseSlots();
+  }
   state.androidRelease = await fetchLatestAndroidRelease();
-  render();
+  updateReleaseSlots();
+}
+
+function updateReleaseSlots(): void {
+  const homeSlot = document.getElementById('homeReleaseSlot');
+  if (homeSlot) {
+    homeSlot.replaceChildren(buildHomeDownloadCard());
+  }
+  const settingsSlot = document.getElementById('settingsReleaseSlot');
+  if (settingsSlot) {
+    settingsSlot.replaceChildren(buildSettingsReleaseBox());
+  }
+  const headerCta = document.getElementById('headerDownloadCta') as HTMLAnchorElement | null;
+  if (headerCta) {
+    const rel = state.androidRelease;
+    if (rel.status === 'available' && rel.apkUrl) {
+      headerCta.href = rel.apkUrl;
+      headerCta.setAttribute('download', rel.apkName ?? 'DropLink.apk');
+      headerCta.removeAttribute('target');
+    } else {
+      headerCta.href = rel.releaseUrl;
+      headerCta.removeAttribute('download');
+      headerCta.setAttribute('target', '_blank');
+    }
+  }
 }
 
 async function refreshPassivePermissions(): Promise<void> {
   state.cameraPerm = await queryCameraPermission();
   state.notifPerm = getNotificationPermission();
-  render();
+  if (state.screen === 'settings' && !state.scannerActive) {
+    render();
+  }
 }
 
 function stopPolling(): void {
@@ -256,10 +358,11 @@ function el<K extends keyof HTMLElementTagNameMap>(
     for (const [k, v] of Object.entries(attrs)) {
       if (k === 'className' && typeof v === 'string') {
         node.className = v;
-      } else if (k === 'disabled' && typeof v === 'boolean') {
-        (node as HTMLButtonElement).disabled = v;
       } else if (k.startsWith('on') && typeof v === 'function') {
         node.addEventListener(k.slice(2).toLowerCase(), v as EventListener);
+      } else if (typeof v === 'boolean') {
+        if (v) node.setAttribute(k, '');
+        (node as unknown as Record<string, unknown>)[k] = v;
       } else if (typeof v === 'string') {
         node.setAttribute(k, v);
       }
@@ -277,27 +380,62 @@ function getNetworkPillSummary(): { label: string; dotClass: string } {
     case 'checking':
       return { label: 'Checking LAN...', dotClass: 'dot dot-idle' };
     case 'connected':
-      return { label: `Connected · ${state.senderName}`, dotClass: 'dot' };
+      return { label: `Connected · ${state.senderName}`, dotClass: 'dot dot-ok' };
     case 'blocked':
-      return { label: 'HTTPS LAN Blocked', dotClass: 'dot dot-warn' };
+      return { label: 'HTTPS LAN Rule', dotClass: 'dot dot-warn' };
     case 'unavailable':
       return { label: 'LAN Unreachable', dotClass: 'dot dot-err' };
     default:
-      return { label: 'Same Wi-Fi Only', dotClass: 'dot dot-idle' };
+      return { label: 'Local Wi-Fi Ready', dotClass: 'dot dot-idle' };
   }
 }
 
-async function runConnectionCheck(): Promise<void> {
+async function runConnectionCheck(expectedMode?: 'send' | 'receive'): Promise<void> {
+  state.errorMsg = '';
+  state.infoMsg = '';
+  const parsed = parseManualEndpointInput(state.hostInput);
+  if (!parsed.target || !parsed.hostPort) {
+    state.localNetState = 'unavailable';
+    state.localNetMessage = parsed.rejectedReason ?? 'Invalid local Wi-Fi endpoint.';
+    state.errorMsg = state.localNetMessage;
+    render();
+    return;
+  }
+
+  state.hostInput = parsed.hostPort;
+  if (parsed.target.code && !state.codeInput.trim()) {
+    state.codeInput = parsed.target.code;
+  }
+
   state.localNetState = 'checking';
   state.localNetMessage = 'Checking local Wi-Fi reachability...';
   render();
 
-  const res = await probeLocalNetworkConnection(state.hostInput, window.location.protocol);
+  const res = await probeLocalNetworkConnection(parsed.hostPort, window.location.protocol);
   state.localNetState = res.state;
   state.localNetMessage = res.message;
+
   if (res.peerInfo) {
+    state.connectedPeer = res.peerInfo;
     state.senderName = res.peerInfo.deviceName;
+    setSessionRemainingSeconds(res.peerInfo.remainingSec);
+
+    if (expectedMode && res.peerInfo.mode !== expectedMode) {
+      state.errorMsg =
+        expectedMode === 'receive'
+          ? `Connected to ${res.peerInfo.deviceName}, but it is in Send mode. Tap Receive Files on that Android device.`
+          : `Connected to ${res.peerInfo.deviceName}, but it is in Receive mode. Tap Send Files on that Android device.`;
+    } else if (res.state === 'connected') {
+      state.infoMsg = `Verified ${res.peerInfo.deviceName} (${res.peerInfo.platform}) is ready in ${res.peerInfo.mode} mode.`;
+    }
+  } else if (res.state === 'unavailable') {
+    state.connectedPeer = null;
+    state.sessionExpiresAtMs = null;
+    state.errorMsg = res.message;
+  } else if (res.state === 'blocked') {
+    state.errorMsg = res.message;
   }
+
   render();
 }
 
@@ -309,9 +447,6 @@ function renderTopBar(): HTMLElement {
       'aria-label': 'DropLink Home',
       onClick: () => {
         if (state.screen !== 'home') {
-          client.clearSession();
-          state.receiveStep = 'connect';
-          state.sendStep = 'select';
           navigateTo('home');
         }
       }
@@ -319,9 +454,9 @@ function renderTopBar(): HTMLElement {
     el('img', {
       className: 'brand-logo',
       src: LOGO_SRC,
-      alt: 'DropLink official logo',
-      width: '44',
-      height: '44'
+      alt: 'DropLink logo',
+      width: '38',
+      height: '38'
     }),
     el(
       'div',
@@ -355,6 +490,19 @@ function renderTopBar(): HTMLElement {
     )
   );
 
+  const rel = state.androidRelease;
+  const headerCtaAttrs: Record<string, string> = {
+    id: 'headerDownloadCta',
+    className: 'btn btn-primary btn-sm nav-cta',
+    href: rel.status === 'available' && rel.apkUrl ? rel.apkUrl : rel.releaseUrl,
+    rel: 'noopener noreferrer'
+  };
+  if (rel.status === 'available' && rel.apkUrl) {
+    headerCtaAttrs.download = rel.apkName ?? 'DropLink.apk';
+  } else {
+    headerCtaAttrs.target = '_blank';
+  }
+
   const pillInfo = getNetworkPillSummary();
   const right = el(
     'div',
@@ -363,7 +511,7 @@ function renderTopBar(): HTMLElement {
       'button',
       {
         className: 'pill pill-btn',
-        'aria-label': 'Check local network connection status',
+        'aria-label': 'Check local Wi-Fi connection status',
         onClick: () => {
           if (parseHostPort(state.hostInput)) {
             void runConnectionCheck();
@@ -375,21 +523,47 @@ function renderTopBar(): HTMLElement {
       el('span', { className: pillInfo.dotClass }),
       pillInfo.label
     ),
+    el('a', headerCtaAttrs, createUiIcon('download', 16), 'Download App'),
     el(
       'button',
       {
         className: 'icon-btn',
-        'aria-label': 'Open Settings, Permissions & Support',
+        'aria-label': 'Open Settings, Permissions and Support',
         onClick: () => navigateTo(state.screen === 'settings' ? 'home' : 'settings')
       },
-      '⚙'
+      createUiIcon('settings', 19)
     )
   );
 
   return el('header', { className: 'topbar' }, brandBtn, topNav, right);
 }
 
-function renderSubscreenHeader(title: string, onBack: () => void): HTMLElement {
+function renderStepper(labels: string[], activeIndex: number): HTMLElement {
+  return el(
+    'div',
+    { className: 'stepper', role: 'list', 'aria-label': 'Workflow progress' },
+    ...labels.map((label, idx) => {
+      const cls =
+        idx < activeIndex
+          ? 'step-chip done'
+          : idx === activeIndex
+            ? 'step-chip active'
+            : 'step-chip';
+      return el(
+        'span',
+        { className: cls, role: 'listitem' },
+        idx < activeIndex ? createUiIcon('check', 13) : null,
+        `${idx + 1}. ${label}`
+      );
+    })
+  );
+}
+
+function renderSubscreenHeader(
+  title: string,
+  onBack: () => void,
+  stepper?: HTMLElement
+): HTMLElement {
   return el(
     'div',
     { className: 'subscreen-header' },
@@ -403,87 +577,15 @@ function renderSubscreenHeader(title: string, onBack: () => void): HTMLElement {
           'aria-label': 'Back to home',
           onClick: onBack
         },
-        '←'
+        createUiIcon('back', 19)
       ),
       el('h1', undefined, title)
-    )
+    ),
+    stepper ?? null
   );
 }
 
-function renderHome(): HTMLElement {
-  const actions = el(
-    'section',
-    { className: 'home-actions' },
-    el(
-      'button',
-      {
-        className: 'hero-action primary',
-        onClick: () => {
-          state.sendStep = 'select';
-          navigateTo('send');
-        }
-      },
-      el('div', { className: 'hero-badge' }, '↑'),
-      el(
-        'div',
-        undefined,
-        el('div', { className: 'hero-title' }, 'Send Files'),
-        el(
-          'div',
-          { className: 'hero-desc' },
-          'Pick multiple files or drag & drop, connect to an Android receiver, and transfer with SHA-256 verification.'
-        )
-      )
-    ),
-    el(
-      'button',
-      {
-        className: 'hero-action',
-        onClick: () => {
-          state.receiveStep = 'connect';
-          navigateTo('receive');
-        }
-      },
-      el('div', { className: 'hero-badge' }, '↓'),
-      el(
-        'div',
-        undefined,
-        el('div', { className: 'hero-title' }, 'Receive Files'),
-        el(
-          'div',
-          { className: 'hero-desc' },
-          'Scan the sender QR or enter a 6-digit pairing code to preview and download directly.'
-        )
-      )
-    )
-  );
-
-  const privacyCard = el(
-    'section',
-    { className: 'glass-card stack' },
-    el('h2', undefined, 'Same-Wi-Fi Privacy'),
-    el(
-      'p',
-      { className: 'muted' },
-      'Files travel straight between nearby devices on the same Wi-Fi or mobile hotspot. DropLink never uses cloud storage, TURN relays, or internet file hosting.'
-    ),
-    el(
-      'div',
-      { className: 'summary-row' },
-      el('span', undefined, state.localNetMessage),
-      parseHostPort(state.hostInput)
-        ? el(
-            'button',
-            {
-              className: 'btn btn-glass btn-sm',
-              onClick: () => void runConnectionCheck()
-            },
-            'Check Connection'
-          )
-        : null
-    )
-  );
-
+function buildHomeDownloadCard(): HTMLElement {
   const rel = state.androidRelease;
   const relBadge =
     rel.status === 'available'
@@ -492,12 +594,12 @@ function renderHome(): HTMLElement {
         ? { label: 'Checking...', cls: 'badge' }
         : { label: 'GitHub Releases', cls: 'badge badge-warn' };
 
-  const downloadCard = el(
+  return el(
     'section',
-    { className: 'glass-card download-card stack' },
+    { className: 'panel stack' },
     el(
       'div',
-      { className: 'download-head' },
+      { className: 'summary-row' },
       el(
         'div',
         { className: 'brand-about-row' },
@@ -523,9 +625,7 @@ function renderHome(): HTMLElement {
       ),
       el('span', { className: relBadge.cls }, relBadge.label)
     ),
-    rel.sha256
-      ? el('div', { className: 'mono-chip' }, `APK SHA-256: ${rel.sha256}`)
-      : null,
+    rel.sha256 ? el('div', { className: 'mono-chip' }, `APK SHA-256: ${rel.sha256}`) : null,
     el(
       'div',
       { className: 'btn-row' },
@@ -538,6 +638,7 @@ function renderHome(): HTMLElement {
               download: rel.apkName ?? 'DropLink.apk',
               rel: 'noopener noreferrer'
             },
+            createUiIcon('download', 18),
             `Download Android App (${rel.tagName ?? 'APK'})`
           )
         : el(
@@ -548,13 +649,14 @@ function renderHome(): HTMLElement {
               target: '_blank',
               rel: 'noopener noreferrer'
             },
+            createUiIcon('download', 18),
             'Download Android App (Releases)'
           ),
       rel.status === 'available'
         ? el(
             'a',
             {
-              className: 'btn btn-glass',
+              className: 'btn btn-secondary',
               href: rel.releaseUrl,
               target: '_blank',
               rel: 'noopener noreferrer'
@@ -564,60 +666,206 @@ function renderHome(): HTMLElement {
         : el(
             'button',
             {
-              className: 'btn btn-glass',
-              onClick: () => void refreshAndroidReleaseStatus()
+              className: 'btn btn-secondary',
+              onClick: () => void refreshAndroidReleaseStatus(true)
             },
             'Refresh Release Check'
           )
     )
   );
+}
 
-  const shortcutsCard = el(
-    'section',
-    { className: 'glass-card stack' },
-    el('h2', undefined, 'History, Settings & Support'),
+function buildSettingsReleaseBox(): HTMLElement {
+  const rel = state.androidRelease;
+  return el(
+    'div',
+    { className: 'panel-subtle stack' },
+    el('strong', { style: 'font-size:13.5px;' }, 'Android Companion App'),
+    el('div', { className: 'footer-note' }, rel.message),
     el(
-      'p',
-      { className: 'muted' },
-      `${state.history.length} verified transfer(s) in local browser history. Need help? `,
+      'div',
+      { className: 'btn-row' },
+      rel.status === 'available' && rel.apkUrl
+        ? el(
+            'a',
+            {
+              className: 'btn btn-primary btn-sm',
+              href: rel.apkUrl,
+              download: rel.apkName ?? 'DropLink.apk',
+              rel: 'noopener noreferrer'
+            },
+            createUiIcon('download', 16),
+            `Download Android App (${rel.tagName ?? 'APK'})`
+          )
+        : el(
+            'a',
+            {
+              className: 'btn btn-secondary btn-sm',
+              href: rel.releaseUrl,
+              target: '_blank',
+              rel: 'noopener noreferrer'
+            },
+            createUiIcon('download', 16),
+            'Open GitHub Releases'
+          ),
       el(
-        'a',
+        'button',
         {
-          className: 'support-link',
-          href: `mailto:${SUPPORT_EMAIL}`
+          className: 'btn btn-secondary btn-sm',
+          onClick: () => void refreshAndroidReleaseStatus(true)
         },
-        SUPPORT_EMAIL
+        'Refresh'
+      )
+    )
+  );
+}
+
+function renderHome(): HTMLElement {
+  const pillInfo = getNetworkPillSummary();
+
+  const intro = el(
+    'section',
+    { className: 'panel home-hero' },
+    el(
+      'div',
+      { className: 'home-intro' },
+      el(
+        'div',
+        { className: 'stack', style: 'gap:6px;' },
+        el('h1', undefined, 'Direct Local Wi-Fi File Transfer'),
+        el('p', { className: 'muted' }, 'Share files locally over Wi-Fi without cloud uploads.')
+      ),
+      el(
+        'span',
+        { className: 'pill' },
+        el('span', { className: pillInfo.dotClass }),
+        state.connectedPeer
+          ? `${state.connectedPeer.deviceName} · ${state.connectedPeer.mode.toUpperCase()}`
+          : 'Zero Cloud · SHA-256 Verified'
       )
     ),
     el(
       'div',
-      { className: 'btn-row' },
+      { className: 'action-grid' },
       el(
         'button',
         {
-          className: 'btn btn-glass',
-          onClick: () => navigateTo('history')
+          className: 'action-card primary',
+          onClick: () => {
+            if (state.sendStep === 'completed') {
+              state.sendStep = 'files';
+              state.selectedFiles = [];
+              state.uploadResults = [];
+            }
+            navigateTo('send');
+          }
         },
-        'Transfer History'
+        el('div', { className: 'action-icon' }, createUiIcon('send', 24)),
+        el(
+          'div',
+          undefined,
+          el('div', { className: 'action-title' }, 'Send Files'),
+          el(
+            'div',
+            { className: 'action-desc' },
+            'Select files, connect to a DropLink receiver by QR or 6-digit code, and stream over Wi-Fi.'
+          )
+        )
       ),
       el(
         'button',
         {
-          className: 'btn btn-glass',
-          onClick: () => navigateTo('settings')
+          className: 'action-card',
+          onClick: () => {
+            if (state.receiveStep === 'completed') {
+              state.receiveStep = 'connect';
+              state.results = [];
+            }
+            navigateTo('receive');
+          }
         },
-        'Settings & Permissions'
+        el('div', { className: 'action-icon' }, createUiIcon('receive', 24)),
+        el(
+          'div',
+          undefined,
+          el('div', { className: 'action-title' }, 'Receive Files'),
+          el(
+            'div',
+            { className: 'action-desc' },
+            'Scan the sender QR or enter a local code to preview and verify incoming files.'
+          )
+        )
       )
     )
   );
 
-  return el(
-    'main',
-    { className: 'stack' },
-    actions,
-    downloadCard,
-    el('div', { className: 'home-secondary' }, privacyCard, shortcutsCard)
+  const releaseSlot = el('div', { id: 'homeReleaseSlot' }, buildHomeDownloadCard());
+
+  const secondary = el(
+    'section',
+    { className: 'secondary-grid' },
+    el(
+      'div',
+      { className: 'panel stack' },
+      el('div', { className: 'summary-row' }, el('h3', undefined, 'Local-Only Privacy'), createUiIcon('shield', 18)),
+      el(
+        'p',
+        { className: 'muted' },
+        'Files never touch third-party servers. Private RFC 1918 Wi-Fi and hotspot addresses only.'
+      ),
+      parseHostPort(state.hostInput)
+        ? el(
+            'button',
+            {
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => void runConnectionCheck()
+            },
+            'Check Last Host'
+          )
+        : null
+    ),
+    el(
+      'div',
+      { className: 'panel stack' },
+      el('div', { className: 'summary-row' }, el('h3', undefined, 'Recent Transfers'), createUiIcon('history', 18)),
+      el(
+        'p',
+        { className: 'muted' },
+        state.history.length > 0
+          ? `${state.history.length} verified transfer session(s) recorded locally on this browser.`
+          : 'Completed sends and receives appear in your local transfer log.'
+      ),
+      el(
+        'button',
+        {
+          className: 'btn btn-secondary btn-sm',
+          onClick: () => navigateTo('history')
+        },
+        'Open History'
+      )
+    ),
+    el(
+      'div',
+      { className: 'panel stack' },
+      el('div', { className: 'summary-row' }, el('h3', undefined, 'Settings & Support'), createUiIcon('help', 18)),
+      el(
+        'p',
+        { className: 'muted' },
+        'Camera permissions, theme, and support at ',
+        el('a', { className: 'support-link', href: `mailto:${SUPPORT_EMAIL}` }, SUPPORT_EMAIL)
+      ),
+      el(
+        'button',
+        {
+          className: 'btn btn-secondary btn-sm',
+          onClick: () => navigateTo('settings')
+        },
+        'Open Settings'
+      )
+    )
   );
+
+  return el('main', { className: 'stack' }, intro, releaseSlot, secondary);
 }
 
 function renderMixedContentNotice(
@@ -644,7 +892,7 @@ function renderMixedContentNotice(
       el(
         'a',
         {
-          className: 'btn btn-primary',
+          className: 'btn btn-primary btn-sm',
           href: directUrl,
           rel: 'noopener noreferrer'
         },
@@ -653,19 +901,108 @@ function renderMixedContentNotice(
       el(
         'button',
         {
-          className: 'btn btn-glass',
+          className: 'btn btn-secondary btn-sm',
           onClick: async () => {
             try {
               await navigator.clipboard.writeText(directUrl);
               state.infoMsg = `Copied local URL: ${directUrl}`;
               render();
             } catch {
-              state.infoMsg = `Open in browser on same Wi-Fi: ${directUrl}`;
+              state.infoMsg = `Open on same Wi-Fi: ${directUrl}`;
               render();
             }
           }
         },
+        createUiIcon('copy', 15),
         'Copy Local Link'
+      )
+    )
+  );
+}
+
+function renderTroubleshootingPanel(role: 'send' | 'receive'): HTMLElement {
+  return el(
+    'details',
+    { className: 'trouble' },
+    el('summary', undefined, 'Connection Troubleshooting & Wi-Fi Checklist'),
+    el(
+      'div',
+      { className: 'stack', style: 'gap:8px;font-size:13px;color:var(--ink-secondary);' },
+      el('div', undefined, '1. Confirm both devices are connected to the same Wi-Fi network or mobile hotspot.'),
+      el(
+        'div',
+        undefined,
+        role === 'send'
+          ? '2. On the Android receiver, open Receive Files so its local session QR and 6-digit code are active.'
+          : '2. On the Android sender, select files and open the Share / QR session screen so it stays active.'
+      ),
+      el('div', undefined, '3. Check that router AP/Client Isolation and VPNs are turned off.'),
+      el(
+        'div',
+        undefined,
+        '4. If visiting from HTTPS (GitHub Pages), modern browsers block direct HTTP fetches to 192.168.x.x — use the "Open Local Page" link shown when you enter the receiver IP.'
+      )
+    )
+  );
+}
+
+function renderPeerSessionBox(): HTMLElement | null {
+  if (!state.connectedPeer) return null;
+  const peer = state.connectedPeer;
+  const rem = getRemainingSessionSec();
+  const parsed = parseHostPort(state.hostInput);
+
+  return el(
+    'div',
+    { className: 'panel-subtle stack' },
+    el(
+      'div',
+      { className: 'summary-row' },
+      el(
+        'div',
+        undefined,
+        el('strong', undefined, peer.deviceName),
+        el('div', { className: 'file-meta' }, `${peer.platform} · ${peer.mode.toUpperCase()} mode`)
+      ),
+      el(
+        'span',
+        { id: 'sessionExpiryText', className: 'badge badge-ok' },
+        rem !== null ? `Expires in ${formatDuration(rem)}` : 'Active'
+      )
+    ),
+    el(
+      'div',
+      { className: 'btn-row' },
+      parsed
+        ? el(
+            'button',
+            {
+              className: 'btn btn-secondary btn-sm',
+              onClick: async () => {
+                try {
+                  await navigator.clipboard.writeText(parsed.baseUrl);
+                  state.infoMsg = `Copied ${parsed.baseUrl}`;
+                  render();
+                } catch {
+                  state.infoMsg = `Address: ${parsed.baseUrl}`;
+                  render();
+                }
+              }
+            },
+            createUiIcon('copy', 15),
+            'Copy Address'
+          )
+        : null,
+      el(
+        'button',
+        {
+          className: 'btn btn-danger btn-sm',
+          onClick: () => {
+            clearPeerSessionState();
+            render();
+          }
+        },
+        'End Session'
       )
     )
   );
@@ -673,31 +1010,9 @@ function renderMixedContentNotice(
 
 function addLocalFiles(fileList: FileList | null): void {
   if (!fileList || fileList.length === 0) return;
-  const existingKeys = new Set(
-    state.selectedFiles.map((f) => `${f.file.name}:${f.file.size}:${f.file.lastModified}`)
-  );
-  const incoming = Array.from(fileList);
-  for (const file of incoming) {
-    if (state.selectedFiles.length >= 64) {
-      state.errorMsg = 'Maximum 64 files per transfer batch.';
-      break;
-    }
-    const dedupKey = `${file.name}:${file.size}:${file.lastModified}`;
-    if (existingKeys.has(dedupKey)) continue;
-    existingKeys.add(dedupKey);
-    state.selectedFiles.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      file,
-      safeName: file.name,
-      mimeType: file.type || 'application/octet-stream'
-    });
-  }
-
-  const uniqueNames = deduplicateBatchFileNames(state.selectedFiles.map((f) => f.file.name));
-  state.selectedFiles = state.selectedFiles.map((f, idx) => ({
-    ...f,
-    safeName: uniqueNames[idx]
-  }));
+  const { items, limitExceeded } = addFilesToQueue(state.selectedFiles, Array.from(fileList));
+  state.selectedFiles = items;
+  state.errorMsg = limitExceeded ? 'Maximum 64 files per transfer batch.' : '';
   render();
 }
 
@@ -709,6 +1024,7 @@ async function startQrFor(target: 'receive' | 'send'): Promise<void> {
   }
   stopScanner();
   state.errorMsg = '';
+  state.infoMsg = '';
   state.scannerTarget = target;
   state.scannerActive = true;
   render();
@@ -722,14 +1038,18 @@ async function startQrFor(target: 'receive' | 'send'): Promise<void> {
       state.scannerActive = false;
       const parsed = parseDropLinkUrl(raw);
       if (!parsed) {
-        state.errorMsg = 'QR code does not contain a valid local Wi-Fi DropLink URL.';
+        state.errorMsg = 'Scanned QR code is not a valid private local Wi-Fi DropLink session URL.';
         render();
         return;
       }
       state.hostInput = `${parsed.host}:${parsed.port}`;
       if (parsed.code) state.codeInput = parsed.code;
-      const resolvedTarget = parsed.mode === 'receive' ? 'send' : parsed.mode === 'send' ? 'receive' : target;
+      const resolvedTarget =
+        parsed.mode === 'receive' ? 'send' : parsed.mode === 'send' ? 'receive' : target;
       state.screen = resolvedTarget;
+      if (resolvedTarget === 'send' && state.selectedFiles.length > 0) {
+        state.sendStep = 'pair';
+      }
       render();
       if (parsed.code) {
         if (resolvedTarget === 'send' && state.selectedFiles.length > 0) {
@@ -755,53 +1075,64 @@ async function handleSendConnectAndUpload(): Promise<void> {
   state.errorMsg = '';
   state.infoMsg = '';
   if (state.selectedFiles.length === 0) {
-    state.errorMsg = 'Select at least one file to send.';
+    state.sendStep = 'files';
+    state.errorMsg = 'Select at least one file before pairing with a receiver.';
     render();
     return;
   }
 
-  const parsedHost = parseHostPort(state.hostInput);
-  if (!parsedHost) {
-    state.errorMsg = `Enter the receiver's private Wi-Fi IPv4 address (e.g. 192.168.1.24:${DEFAULT_PORT}).`;
+  const parsedEndpoint = parseManualEndpointInput(state.hostInput);
+  if (!parsedEndpoint.target || !parsedEndpoint.hostPort) {
+    state.errorMsg = parsedEndpoint.rejectedReason ?? 'Invalid local Wi-Fi endpoint.';
     render();
     return;
   }
+  state.hostInput = parsedEndpoint.hostPort;
+  if (parsedEndpoint.target.code && !state.codeInput.trim()) {
+    state.codeInput = parsedEndpoint.target.code;
+  }
+
   const code = state.codeInput.trim();
   if (!/^\d{6}$/.test(code)) {
-    state.errorMsg = 'Enter the 6-digit code shown on the DropLink receiver.';
+    state.errorMsg = 'Enter the 6-digit pairing code shown on the DropLink receiver.';
     render();
     return;
   }
 
-  localStorage.setItem(LAST_HOST_STORAGE_KEY, `${parsedHost.host}:${parsedHost.port}`);
+  localStorage.setItem(LAST_HOST_STORAGE_KEY, parsedEndpoint.hostPort);
 
-  const probe = await probeLocalNetworkConnection(state.hostInput, window.location.protocol);
+  const probe = await probeLocalNetworkConnection(parsedEndpoint.hostPort, window.location.protocol);
   state.localNetState = probe.state;
   state.localNetMessage = probe.message;
 
   if (probe.state === 'blocked') {
     state.errorMsg =
-      'Direct fetch from HTTPS to local HTTP is blocked by your browser. Tap "Open Receiver Local Page" on the same Wi-Fi to upload directly from the local portal.';
+      'Direct fetch from HTTPS to local HTTP is blocked by browser Mixed Content rules. Tap "Open Receiver Local Page" below on the same Wi-Fi.';
     render();
     return;
   }
 
   try {
-    client.setConnection(parsedHost.baseUrl);
+    client.setConnection(parsedEndpoint.target.baseUrl);
     const info = probe.peerInfo ?? (await client.getInfo());
     if (!info.active) {
+      state.connectedPeer = null;
       state.errorMsg = 'The receiver session is inactive or expired.';
       render();
       return;
     }
     if (info.mode !== 'receive') {
+      state.connectedPeer = info;
       state.errorMsg =
-        'The target device is hosting a Send session, not a Receive session. On the receiver Android device, open Receive Files → Show Receive Code & QR.';
+        'The target device is hosting a Send session, not a Receive session. On the receiving Android device, open Receive Files.';
       render();
       return;
     }
+    state.connectedPeer = info;
     state.senderName = info.deviceName;
     state.localNetState = 'connected';
+    setSessionRemainingSeconds(info.remainingSec);
+
     await client.authenticate(code, state.peerName, detectBrowserPlatform());
     state.sendStep = 'waiting';
     render();
@@ -821,10 +1152,22 @@ function scheduleSendApprovalPoll(): void {
     try {
       const session = await client.pollSession();
       state.senderName = session.deviceName || state.senderName;
-      if (session.status === 'rejected' || session.status === 'cancelled' || session.status === 'expired') {
-        state.sendStep = 'select';
-        state.errorMsg = `Upload request was ${session.status} by ${state.senderName}.`;
-        client.clearSession();
+      if (typeof session.remainingSec === 'number') {
+        setSessionRemainingSeconds(session.remainingSec);
+      }
+      if (
+        session.status === 'rejected' ||
+        session.status === 'cancelled' ||
+        isSessionExpiredState(session.remainingSec ?? null, session.status)
+      ) {
+        state.sendStep = state.selectedFiles.length > 0 ? 'pair' : 'files';
+        state.errorMsg =
+          session.status === 'rejected'
+            ? `Transfer rejected by ${state.senderName}.`
+            : session.status === 'expired'
+              ? 'Pairing session expired. Start a new session on the Android receiver.'
+              : `Upload request was ${session.status} by ${state.senderName}.`;
+        clearPeerSessionState();
         render();
         return;
       }
@@ -832,8 +1175,15 @@ function scheduleSendApprovalPoll(): void {
         void executeApprovedUpload();
         return;
       }
-    } catch {
-      // Transient retry
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (isSessionExpiredState(null, msg)) {
+        state.sendStep = state.selectedFiles.length > 0 ? 'pair' : 'files';
+        state.errorMsg = msg;
+        clearPeerSessionState();
+        render();
+        return;
+      }
     }
     pollTimer = window.setTimeout(tick, 900);
   };
@@ -850,14 +1200,14 @@ async function executeApprovedUpload(): Promise<void> {
   state.progressStats = '';
   render();
 
-  const totalBytes = state.selectedFiles.reduce((acc, f) => acc + f.file.size, 0);
+  const summary = summarizeQueue(state.selectedFiles);
 
   try {
     const metadataList: UploadFileMetadata[] = [];
     for (let i = 0; i < state.selectedFiles.length; i += 1) {
       const item = state.selectedFiles[i];
       state.progressLabel = `Verifying ${item.safeName} (${i + 1}/${state.selectedFiles.length})...`;
-      updateProgressDom(0, state.progressLabel, 'Computing local SHA-256 digest before upload');
+      updateProgressDom(0, state.progressLabel, 'Computing SHA-256 digest before streaming');
       const sha256 = await computeBlobSha256(item.file);
       metadataList.push({
         name: item.safeName,
@@ -878,16 +1228,16 @@ async function executeApprovedUpload(): Promise<void> {
       const meta = metadataList[i];
       state.progressLabel = `Sending ${meta.name}`;
       updateProgressDom(
-        totalBytes > 0 ? Math.round((bytesCompleted / totalBytes) * 100) : 100,
+        summary.totalBytes > 0 ? Math.round((bytesCompleted / summary.totalBytes) * 100) : 100,
         state.progressLabel,
-        `${formatBytes(bytesCompleted)} / ${formatBytes(totalBytes)}`
+        `${formatBytes(bytesCompleted)} / ${formatBytes(summary.totalBytes)}`
       );
 
       const completed = await client.uploadFileChunked(
         i,
         item.file,
         meta,
-        totalBytes,
+        summary.totalBytes,
         bytesCompleted,
         startedAt,
         (p) => {
@@ -912,7 +1262,7 @@ async function executeApprovedUpload(): Promise<void> {
       direction: 'sent',
       peerName: state.senderName,
       fileCount: state.uploadResults.length,
-      totalBytes,
+      totalBytes: summary.totalBytes,
       fileNames: state.uploadResults.map((r) => r.name),
       timestampMs: Date.now(),
       verified: state.uploadResults.every((r) => r.verified)
@@ -924,7 +1274,7 @@ async function executeApprovedUpload(): Promise<void> {
     render();
   } catch (err) {
     state.errorMsg = err instanceof Error ? err.message : 'Upload failed.';
-    state.sendStep = 'select';
+    state.sendStep = state.selectedFiles.length > 0 ? 'pair' : 'files';
     render();
   }
 }
@@ -946,29 +1296,77 @@ function renderCameraGuideBannerIfDenied(): HTMLElement | null {
     'div',
     { className: 'banner banner-warn' },
     el('strong', undefined, 'Camera Permission Blocked: '),
-    'Open your browser site settings (tap the lock or "aA" button in the address bar) and allow Camera for this site, or enter the IP and 6-digit code manually.'
+    'Open browser site settings (tap the address-bar lock or "aA" button) to allow Camera access, or enter the IP and 6-digit code manually below.'
+  );
+}
+
+function renderFileQueueRow(item: QueuedFileItem<File>, removable: boolean): HTMLElement {
+  return el(
+    'div',
+    { className: 'file-row' },
+    el(
+      'div',
+      { className: 'file-lead' },
+      el('div', { className: 'file-type-icon' }, createUiIcon(item.kind, 20)),
+      el(
+        'div',
+        { className: 'file-info' },
+        el('div', { className: 'file-name' }, item.safeName),
+        el('div', { className: 'file-meta' }, `${formatBytes(item.file.size)} · ${item.extension} · ${item.mimeType}`)
+      )
+    ),
+    removable
+      ? el(
+          'button',
+          {
+            className: 'file-remove-btn',
+            'aria-label': `Remove ${item.safeName}`,
+            onClick: () => {
+              state.selectedFiles = removeFileFromQueue(state.selectedFiles, item.id);
+              state.sendStep = nextSendStepAfterQueueChange(state.sendStep, state.selectedFiles);
+              render();
+            }
+          },
+          createUiIcon('close', 17)
+        )
+      : el('span', { className: 'badge' }, item.extension)
   );
 }
 
 function renderSendScreen(): HTMLElement {
   const container = el('main', { className: 'stack' });
+  const stepIndex =
+    state.sendStep === 'files'
+      ? 0
+      : state.sendStep === 'pair'
+        ? 1
+        : state.sendStep === 'waiting' || state.sendStep === 'uploading'
+          ? 2
+          : 3;
+
   container.append(
-    renderSubscreenHeader('Send Files', () => {
-      client.clearSession();
-      state.sendStep = 'select';
-      navigateTo('home');
-    })
+    renderSubscreenHeader(
+      'Send Files',
+      () => {
+        stopScanner();
+        stopPolling();
+        if (state.sendStep === 'pair') {
+          state.sendStep = 'files';
+          render();
+          return;
+        }
+        clearPeerSessionState();
+        state.sendStep = 'files';
+        navigateTo('home');
+      },
+      renderStepper(['Choose Files', 'Connect Receiver', 'Transfer', 'Complete'], stepIndex)
+    )
   );
 
-  const parsedHost = parseHostPort(state.hostInput);
+  const summary = summarizeQueue(state.selectedFiles);
+  const parsedManual = parseManualEndpointInput(state.hostInput);
 
-  if (state.sendStep === 'select') {
-    const leftCard = el('section', { className: 'glass-card stack' });
-    leftCard.append(
-      el('h2', undefined, '1. Choose Files'),
-      el('p', { className: 'muted' }, 'Files stay on your device until you connect and the receiver approves.')
-    );
-
+  if (state.sendStep === 'files') {
     const fileInput = el('input', {
       type: 'file',
       multiple: true,
@@ -996,9 +1394,9 @@ function renderSendScreen(): HTMLElement {
           }
         }
       },
-      el('div', { className: 'dropzone-icon' }, '↑'),
+      el('div', { className: 'dropzone-icon' }, createUiIcon('send', 22)),
       el('strong', undefined, 'Tap to Select Files or Drag & Drop'),
-      el('span', { className: 'muted' }, 'Photos, videos, PDFs, ZIPs, documents · up to 64 files')
+      el('span', { className: 'muted' }, 'Photos, videos, PDFs, ZIP archives, documents · up to 64 files')
     );
 
     dropzone.addEventListener('dragover', (e) => {
@@ -1019,93 +1417,225 @@ function renderSendScreen(): HTMLElement {
       addLocalFiles(e.dataTransfer?.files ?? null);
     });
 
-    leftCard.append(fileInput, dropzone);
+    const leftCard = el(
+      'section',
+      { className: 'panel stack' },
+      el('h2', undefined, '1. Choose Files to Send'),
+      el('p', { className: 'muted' }, 'Files stay on this device until you pair with a receiver and they approve.'),
+      fileInput,
+      dropzone
+    );
 
     if (state.selectedFiles.length > 0) {
-      const totalSize = state.selectedFiles.reduce((acc, f) => acc + f.file.size, 0);
-      const summary = el(
-        'div',
-        { className: 'summary-row' },
-        el('span', undefined, `${state.selectedFiles.length} file(s) selected`),
-        el('span', undefined, `${formatBytes(totalSize)} total`)
+      leftCard.append(
+        el(
+          'div',
+          { className: 'summary-row' },
+          el('span', undefined, `${summary.fileCount} file(s) ready`),
+          el('span', undefined, `${formatBytes(summary.totalBytes)} total`)
+        )
       );
-      const list = el('div', { className: 'stack' });
+
+      const list = el('div', { className: 'stack', style: 'gap:10px;' });
       for (const item of state.selectedFiles) {
-        list.append(
-          el(
-            'div',
-            { className: 'file-row' },
-            el(
-              'div',
-              { className: 'file-info' },
-              el('div', { className: 'file-name' }, item.safeName),
-              el('div', { className: 'file-meta' }, `${formatBytes(item.file.size)} · ${item.mimeType}`)
-            ),
-            el(
-              'button',
-              {
-                className: 'file-remove-btn',
-                'aria-label': `Remove ${item.safeName}`,
-                onClick: () => {
-                  state.selectedFiles = state.selectedFiles.filter((f) => f.id !== item.id);
-                  render();
-                }
-              },
-              '✕'
-            )
-          )
-        );
+        list.append(renderFileQueueRow(item, true));
       }
-      leftCard.append(summary, list);
+      leftCard.append(
+        list,
+        el(
+          'div',
+          { className: 'btn-row' },
+          el(
+            'button',
+            {
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => fileInput.click()
+            },
+            createUiIcon('plus', 16),
+            'Add More Files'
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => {
+                state.selectedFiles = [];
+                state.errorMsg = '';
+                render();
+              }
+            },
+            createUiIcon('trash', 16),
+            'Clear All'
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn-danger btn-sm',
+              onClick: () => {
+                state.selectedFiles = [];
+                clearPeerSessionState();
+                navigateTo('home');
+              }
+            },
+            'Cancel'
+          )
+        ),
+        el(
+          'button',
+          {
+            className: 'btn btn-primary btn-full',
+            disabled: !canTransitionToSendPairing(state.selectedFiles),
+            onClick: () => {
+              state.errorMsg = '';
+              state.infoMsg = '';
+              state.sendStep = 'pair';
+              render();
+            }
+          },
+          `Continue to Connect Receiver (${summary.fileCount} file${summary.fileCount === 1 ? '' : 's'})`
+        )
+      );
     }
 
-    const rightCard = el('section', { className: 'glass-card stack' });
-    rightCard.append(
-      el('h2', undefined, '2. Pair With Receiver'),
+    const rightCard = el(
+      'aside',
+      { className: 'panel-subtle stack' },
+      el('h3', undefined, 'Next Step: Pair With Receiver'),
       el(
         'p',
         { className: 'muted' },
-        'On the receiving DropLink Android app, tap Receive Files → Show Receive Code & QR.'
+        'After choosing files, connect to your DropLink Android receiver over the same Wi-Fi network.'
+      ),
+      el(
+        'div',
+        { className: 'panel stack', style: 'gap:8px;padding:14px;' },
+        el('strong', { style: 'font-size:13.5px;' }, 'How Browser → Android Sending Works'),
+        el('div', { className: 'file-meta' }, '1. Open DropLink on the receiving Android device → tap Receive Files.'),
+        el('div', { className: 'file-meta' }, '2. Tap Continue to scan the receiver QR code or enter its local IP + 6-digit code.'),
+        el('div', { className: 'file-meta' }, '3. Receiver taps Approve, and chunks upload directly with SHA-256 verification.')
       )
     );
 
-    const scanBtn = el(
-      'button',
-      {
-        className: 'btn btn-glass btn-full',
-        onClick: () => void startQrFor('send')
-      },
-      state.scannerActive && state.scannerTarget === 'send'
-        ? 'Close QR Scanner'
-        : 'Open QR Scanner'
+    container.append(el('div', { className: 'workspace-grid' }, leftCard, rightCard));
+  } else if (state.sendStep === 'pair') {
+    const queueCard = el(
+      'section',
+      { className: 'panel stack' },
+      el(
+        'div',
+        { className: 'summary-row' },
+        el('h2', undefined, 'Selected Batch'),
+        el('span', { className: 'badge badge-ok' }, `${summary.fileCount} file(s) · ${formatBytes(summary.totalBytes)}`)
+      ),
+      el(
+        'div',
+        { className: 'stack', style: 'gap:8px;' },
+        ...state.selectedFiles.map((item) => renderFileQueueRow(item, true))
+      ),
+      el(
+        'div',
+        { className: 'btn-row' },
+        el(
+          'button',
+          {
+            className: 'btn btn-secondary btn-sm',
+            onClick: () => {
+              stopScanner();
+              state.sendStep = 'files';
+              render();
+            }
+          },
+          createUiIcon('back', 15),
+          'Edit Files'
+        ),
+        el(
+          'button',
+          {
+            className: 'btn btn-danger btn-sm',
+            onClick: () => {
+              stopScanner();
+              state.selectedFiles = [];
+              state.sendStep = 'files';
+              clearPeerSessionState();
+              render();
+            }
+          },
+          'Clear & Restart'
+        )
+      )
     );
-    rightCard.append(scanBtn);
+
+    const pairCard = el(
+      'section',
+      { className: 'panel stack' },
+      el('h2', undefined, '2. Connect to Receiver'),
+      el(
+        'p',
+        { className: 'muted' },
+        'On the receiving Android app, tap Receive Files to display its QR code and 6-digit code.'
+      ),
+      el(
+        'button',
+        {
+          className: 'btn btn-secondary btn-full',
+          onClick: () => void startQrFor('send')
+        },
+        createUiIcon('qr', 18),
+        state.scannerActive && state.scannerTarget === 'send'
+          ? 'Close QR Scanner'
+          : 'Scan Receiver QR'
+      )
+    );
 
     if (state.scannerActive && state.scannerTarget === 'send') {
-      rightCard.append(
+      pairCard.append(
         el(
           'div',
           { className: 'scanner-box' },
-          el('video', { id: 'qrVideo', className: 'scanner-video', muted: true })
+          el('video', {
+            id: 'qrVideo',
+            className: 'scanner-video',
+            muted: true,
+            playsinline: true,
+            autoplay: true
+          })
+        ),
+        el(
+          'button',
+          {
+            className: 'btn btn-danger btn-sm',
+            onClick: () => {
+              stopScanner();
+              render();
+            }
+          },
+          'Stop Camera'
         )
       );
     }
 
     const deniedBanner = renderCameraGuideBannerIfDenied();
-    if (deniedBanner) rightCard.append(deniedBanner);
+    if (deniedBanner) pairCard.append(deniedBanner);
 
     const hostInput = el('input', {
       className: 'input',
       type: 'text',
-      placeholder: `192.168.1.24:${DEFAULT_PORT}`,
+      placeholder: `192.168.1.24:${DEFAULT_PORT} or paste QR URL`,
       value: state.hostInput,
-      'aria-label': 'Receiver Wi-Fi IP address and port'
+      'aria-label': 'Receiver Wi-Fi IP address, port, or DropLink QR URL'
     }) as HTMLInputElement;
     hostInput.addEventListener('input', () => {
       state.hostInput = hostInput.value;
+      const parsed = parseDropLinkUrl(hostInput.value.trim());
+      if (parsed?.code && !state.codeInput) {
+        state.codeInput = parsed.code;
+        const codeField = document.getElementById('sendCodeInput') as HTMLInputElement | null;
+        if (codeField) codeField.value = parsed.code;
+      }
     });
 
     const codeInput = el('input', {
+      id: 'sendCodeInput',
       className: 'input code-input',
       type: 'tel',
       maxlength: '6',
@@ -1120,71 +1650,96 @@ function renderSendScreen(): HTMLElement {
       state.codeInput = digits;
     });
 
-    rightCard.append(
-      el('div', undefined, el('label', { className: 'field-label' }, 'Receiver Wi-Fi IP : Port'), hostInput),
-      el('div', undefined, el('label', { className: 'field-label' }, '6-Digit Receive Code'), codeInput),
+    pairCard.append(
+      el('div', undefined, el('label', { className: 'field-label' }, 'Receiver Wi-Fi IP : Port or QR URL'), hostInput),
+      el('div', undefined, el('label', { className: 'field-label' }, '6-Digit Receive Code'), codeInput)
+    );
+
+    const peerBox = renderPeerSessionBox();
+    if (peerBox) pairCard.append(peerBox);
+
+    if (parsedManual.target) {
+      const mixedBanner = renderMixedContentNotice(parsedManual.target.baseUrl, 'receive');
+      if (mixedBanner) pairCard.append(mixedBanner);
+    }
+
+    pairCard.append(
       el(
         'div',
         { className: 'btn-row' },
         el(
           'button',
           {
-            className: 'btn btn-glass',
-            onClick: () => void runConnectionCheck()
+            className: 'btn btn-secondary',
+            onClick: () => void runConnectionCheck('receive')
           },
-          'Check Connection'
+          createUiIcon('wifi', 17),
+          'Verify Connection'
         ),
         el(
           'button',
           {
             className: 'btn btn-primary',
-            disabled: state.selectedFiles.length === 0,
+            style: 'flex:1 1 200px;',
             onClick: () => void handleSendConnectAndUpload()
           },
-          state.selectedFiles.length === 0 ? 'Choose Files First' : `Send ${state.selectedFiles.length} File(s)`
+          createUiIcon('send', 17),
+          `Send ${summary.fileCount} File(s)`
         )
-      )
+      ),
+      renderTroubleshootingPanel('send')
     );
 
-    if (parsedHost) {
-      const mixedBanner = renderMixedContentNotice(parsedHost.baseUrl, 'receive');
-      if (mixedBanner) rightCard.append(mixedBanner);
-    }
-
-    container.append(el('div', { className: 'workspace-grid' }, leftCard, rightCard));
+    container.append(el('div', { className: 'workspace-grid' }, queueCard, pairCard));
   } else if (state.sendStep === 'waiting') {
+    const rem = getRemainingSessionSec();
     container.append(
       el(
         'section',
-        { className: 'glass-card stack' },
-        el('h2', undefined, 'Waiting for Receiver Approval'),
+        { className: 'panel stack' },
+        el(
+          'div',
+          { className: 'summary-row' },
+          el('h2', undefined, `Waiting for ${state.senderName} to Approve`),
+          el(
+            'span',
+            { id: 'sessionExpiryText', className: 'badge' },
+            rem !== null ? `Expires in ${formatDuration(rem)}` : 'Pending Approval'
+          )
+        ),
         el(
           'p',
           { className: 'muted' },
-          `Ask "${state.senderName}" to tap Approve for "${state.peerName}" before any files are uploaded.`
+          `Ask "${state.senderName}" to tap Approve for "${state.peerName}". No bytes are uploaded until explicit approval.`
         ),
         el(
           'button',
           {
-            className: 'btn btn-danger btn-full',
+            className: 'btn btn-danger',
             onClick: async () => {
               stopPolling();
               await client.cancelUpload();
-              client.clearSession();
-              state.sendStep = 'select';
+              clearPeerSessionState();
+              state.sendStep = state.selectedFiles.length > 0 ? 'pair' : 'files';
               render();
             }
           },
-          'Cancel'
+          'Cancel Request'
         )
       )
     );
   } else if (state.sendStep === 'uploading') {
+    const rem = getRemainingSessionSec();
     container.append(
       el(
         'section',
-        { className: 'glass-card stack' },
-        el('h2', undefined, `Sending to ${state.senderName}`),
+        { className: 'panel stack' },
+        el(
+          'div',
+          { className: 'summary-row' },
+          el('h2', undefined, `Sending to ${state.senderName}`),
+          rem !== null ? el('span', { id: 'sessionExpiryText', className: 'badge' }, `Expires in ${formatDuration(rem)}`) : null
+        ),
         el(
           'div',
           { className: 'summary-row' },
@@ -1203,7 +1758,7 @@ function renderSendScreen(): HTMLElement {
           el(
             'button',
             {
-              className: 'btn btn-glass',
+              className: 'btn btn-secondary',
               onClick: () => {
                 state.isPaused = !state.isPaused;
                 client.setPaused(state.isPaused);
@@ -1219,28 +1774,34 @@ function renderSendScreen(): HTMLElement {
               onClick: async () => {
                 client.cancelActive();
                 await client.cancelUpload();
-                client.clearSession();
-                state.sendStep = 'select';
+                clearPeerSessionState();
+                state.sendStep = 'files';
                 render();
               }
             },
-            'Cancel'
+            'Cancel Transfer'
           )
         )
       )
     );
   } else if (state.sendStep === 'completed') {
-    const list = el('div', { className: 'stack' });
+    const list = el('div', { className: 'stack', style: 'gap:10px;' });
     for (const r of state.uploadResults) {
+      const { kind, extension } = getFileKindAndExtension(r.name, r.mimeType);
       list.append(
         el(
           'div',
           { className: 'file-row' },
           el(
             'div',
-            { className: 'file-info' },
-            el('div', { className: 'file-name' }, r.name),
-            el('div', { className: 'file-meta' }, `${formatBytes(r.sizeBytes)} · Saved on ${state.senderName}`)
+            { className: 'file-lead' },
+            el('div', { className: 'file-type-icon' }, createUiIcon(kind, 20)),
+            el(
+              'div',
+              { className: 'file-info' },
+              el('div', { className: 'file-name' }, r.name),
+              el('div', { className: 'file-meta' }, `${formatBytes(r.sizeBytes)} · ${extension.toUpperCase()} · Saved on ${state.senderName}`)
+            )
           ),
           el('span', { className: 'badge badge-ok' }, 'SHA-256 Verified')
         )
@@ -1250,24 +1811,40 @@ function renderSendScreen(): HTMLElement {
     container.append(
       el(
         'section',
-        { className: 'glass-card stack' },
+        { className: 'panel stack' },
         el('h2', undefined, 'Transfer Complete'),
         el('p', { className: 'muted' }, `All files passed SHA-256 verification on ${state.senderName}.`),
         list,
         el(
-          'button',
-          {
-            className: 'btn btn-primary btn-full',
-            onClick: () => {
-              client.clearSession();
-              state.sendStep = 'select';
-              state.selectedFiles = [];
-              state.uploadResults = [];
-              state.codeInput = '';
-              render();
-            }
-          },
-          'Send More Files'
+          'div',
+          { className: 'btn-row' },
+          el(
+            'button',
+            {
+              className: 'btn btn-primary',
+              onClick: () => {
+                clearPeerSessionState();
+                state.sendStep = 'files';
+                state.selectedFiles = [];
+                state.uploadResults = [];
+                state.codeInput = '';
+                render();
+              }
+            },
+            'Send More Files'
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn-secondary',
+              onClick: () => {
+                clearPeerSessionState();
+                state.sendStep = 'files';
+                navigateTo('home');
+              }
+            },
+            'Return Home'
+          )
         )
       )
     );
@@ -1282,12 +1859,17 @@ async function handleReceiveConnect(): Promise<void> {
   state.storageWarning = '';
   state.storageBlockedError = '';
 
-  const parsedHost = parseHostPort(state.hostInput);
-  if (!parsedHost) {
-    state.errorMsg = `Enter a valid private Wi-Fi IPv4 address (e.g. 192.168.1.24:${DEFAULT_PORT}). Public IPs and external domains are blocked.`;
+  const parsedEndpoint = parseManualEndpointInput(state.hostInput);
+  if (!parsedEndpoint.target || !parsedEndpoint.hostPort) {
+    state.errorMsg = parsedEndpoint.rejectedReason ?? 'Invalid local Wi-Fi endpoint.';
     render();
     return;
   }
+  state.hostInput = parsedEndpoint.hostPort;
+  if (parsedEndpoint.target.code && !state.codeInput.trim()) {
+    state.codeInput = parsedEndpoint.target.code;
+  }
+
   const code = state.codeInput.trim();
   if (!/^\d{6}$/.test(code)) {
     state.errorMsg = 'Enter the 6-digit pairing code shown on the sender.';
@@ -1295,32 +1877,35 @@ async function handleReceiveConnect(): Promise<void> {
     return;
   }
 
-  localStorage.setItem(LAST_HOST_STORAGE_KEY, `${parsedHost.host}:${parsedHost.port}`);
+  localStorage.setItem(LAST_HOST_STORAGE_KEY, parsedEndpoint.hostPort);
 
-  const probe = await probeLocalNetworkConnection(state.hostInput, window.location.protocol);
+  const probe = await probeLocalNetworkConnection(parsedEndpoint.hostPort, window.location.protocol);
   state.localNetState = probe.state;
   state.localNetMessage = probe.message;
 
   if (probe.state === 'blocked') {
     state.errorMsg =
-      'Direct fetch from HTTPS to local HTTP is blocked by your browser. Tap "Open Sender Local Page" to connect directly over your local Wi-Fi.';
+      'Direct fetch from HTTPS to local HTTP is blocked by browser Mixed Content rules. Tap "Open Sender Local Page" on the same Wi-Fi.';
     render();
     return;
   }
 
   try {
-    client.setConnection(parsedHost.baseUrl);
+    client.setConnection(parsedEndpoint.target.baseUrl);
     const info = probe.peerInfo ?? (await client.getInfo());
     if (!info.active) {
+      state.connectedPeer = null;
       state.errorMsg = 'The sender session is inactive or expired.';
       render();
       return;
     }
+    state.connectedPeer = info;
     state.senderName = info.deviceName;
     state.localNetState = 'connected';
+    setSessionRemainingSeconds(info.remainingSec);
+
     await client.authenticate(code, state.peerName, detectBrowserPlatform());
     state.receiveStep = 'waiting';
-    state.infoMsg = '';
     render();
     scheduleReceiveSessionPoll();
   } catch (err) {
@@ -1338,10 +1923,20 @@ function scheduleReceiveSessionPoll(): void {
     try {
       const session = await client.pollSession();
       state.senderName = session.deviceName || state.senderName;
-      if (session.status === 'rejected' || session.status === 'cancelled' || session.status === 'expired') {
+      if (typeof session.remainingSec === 'number') {
+        setSessionRemainingSeconds(session.remainingSec);
+      }
+      if (
+        session.status === 'rejected' ||
+        session.status === 'cancelled' ||
+        isSessionExpiredState(session.remainingSec ?? null, session.status)
+      ) {
         state.receiveStep = 'connect';
-        state.errorMsg = `Transfer was ${session.status} by the sender.`;
-        client.clearSession();
+        state.errorMsg =
+          session.status === 'expired'
+            ? 'Sender session expired. Ask the sender for a fresh QR/code.'
+            : `Transfer was ${session.status} by the sender.`;
+        clearPeerSessionState();
         render();
         return;
       }
@@ -1350,7 +1945,9 @@ function scheduleReceiveSessionPoll(): void {
         state.files = session.files.map((f, idx) => ({ ...f, name: uniqueNames[idx] }));
         const storageCap = await checkDownloadStorageCapability(state.files);
         state.storageWarning = storageCap.warning ?? '';
-        state.storageBlockedError = storageCap.ok ? '' : (storageCap.error ?? 'Browser cannot store this transfer.');
+        state.storageBlockedError = storageCap.ok
+          ? ''
+          : (storageCap.error ?? 'Browser cannot store this transfer.');
         state.receiveStep = 'preview';
         void notifyTransferEvent(
           'Incoming DropLink Files',
@@ -1359,8 +1956,15 @@ function scheduleReceiveSessionPoll(): void {
         render();
         return;
       }
-    } catch {
-      // Transient retry
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (isSessionExpiredState(null, msg)) {
+        state.receiveStep = 'connect';
+        state.errorMsg = msg;
+        clearPeerSessionState();
+        render();
+        return;
+      }
     }
     pollTimer = window.setTimeout(tick, 950);
   };
@@ -1448,42 +2052,72 @@ async function handleAcceptAndDownload(): Promise<void> {
 
 function renderReceiveScreen(): HTMLElement {
   const container = el('main', { className: 'stack' });
+  const stepIndex =
+    state.receiveStep === 'connect' || state.receiveStep === 'waiting'
+      ? 0
+      : state.receiveStep === 'preview'
+        ? 1
+        : state.receiveStep === 'downloading'
+          ? 2
+          : 3;
+
   container.append(
-    renderSubscreenHeader('Receive Files', () => {
-      client.clearSession();
-      state.receiveStep = 'connect';
-      navigateTo('home');
-    })
+    renderSubscreenHeader(
+      'Receive Files',
+      () => {
+        clearPeerSessionState();
+        state.receiveStep = 'connect';
+        navigateTo('home');
+      },
+      renderStepper(['Connect Sender', 'File Preview', 'Download', 'Complete'], stepIndex)
+    )
   );
 
-  const parsedHost = parseHostPort(state.hostInput);
+  const parsedManual = parseManualEndpointInput(state.hostInput);
   const caps = getBrowserCapabilities();
 
   if (state.receiveStep === 'connect') {
-    const leftCard = el('section', { className: 'glass-card stack' });
-    leftCard.append(
-      el('h2', undefined, '1. Scan QR or Enter Code'),
-      el('p', { className: 'muted' }, 'Scan the sender’s QR code or enter their local Wi-Fi IP and 6-digit code.')
+    const leftCard = el(
+      'section',
+      { className: 'panel stack' },
+      el('h2', undefined, '1. Scan QR or Enter Sender Code'),
+      el('p', { className: 'muted' }, 'Scan the DropLink sender QR code or enter its local Wi-Fi IP and 6-digit code.'),
+      el(
+        'button',
+        {
+          className: 'btn btn-secondary btn-full',
+          onClick: () => void startQrFor('receive')
+        },
+        createUiIcon('qr', 18),
+        state.scannerActive && state.scannerTarget === 'receive'
+          ? 'Close QR Scanner'
+          : 'Scan Sender QR'
+      )
     );
-
-    const scanBtn = el(
-      'button',
-      {
-        className: 'btn btn-glass btn-full',
-        onClick: () => void startQrFor('receive')
-      },
-      state.scannerActive && state.scannerTarget === 'receive'
-        ? 'Close QR Scanner'
-        : 'Open QR Scanner'
-    );
-    leftCard.append(scanBtn);
 
     if (state.scannerActive && state.scannerTarget === 'receive') {
       leftCard.append(
         el(
           'div',
           { className: 'scanner-box' },
-          el('video', { id: 'qrVideo', className: 'scanner-video', muted: true })
+          el('video', {
+            id: 'qrVideo',
+            className: 'scanner-video',
+            muted: true,
+            playsinline: true,
+            autoplay: true
+          })
+        ),
+        el(
+          'button',
+          {
+            className: 'btn btn-danger btn-sm',
+            onClick: () => {
+              stopScanner();
+              render();
+            }
+          },
+          'Stop Camera'
         )
       );
     }
@@ -1494,15 +2128,22 @@ function renderReceiveScreen(): HTMLElement {
     const hostInput = el('input', {
       className: 'input',
       type: 'text',
-      placeholder: `192.168.1.24:${DEFAULT_PORT}`,
+      placeholder: `192.168.1.24:${DEFAULT_PORT} or paste QR URL`,
       value: state.hostInput,
-      'aria-label': 'Sender Wi-Fi IP address and port'
+      'aria-label': 'Sender Wi-Fi IP address, port, or DropLink QR URL'
     }) as HTMLInputElement;
     hostInput.addEventListener('input', () => {
       state.hostInput = hostInput.value;
+      const parsed = parseDropLinkUrl(hostInput.value.trim());
+      if (parsed?.code && !state.codeInput) {
+        state.codeInput = parsed.code;
+        const codeField = document.getElementById('receiveCodeInput') as HTMLInputElement | null;
+        if (codeField) codeField.value = parsed.code;
+      }
     });
 
     const codeInput = el('input', {
+      id: 'receiveCodeInput',
       className: 'input code-input',
       type: 'tel',
       maxlength: '6',
@@ -1518,32 +2159,42 @@ function renderReceiveScreen(): HTMLElement {
     });
 
     leftCard.append(
-      el('div', undefined, el('label', { className: 'field-label' }, 'Sender Wi-Fi IP : Port'), hostInput),
-      el('div', undefined, el('label', { className: 'field-label' }, '6-Digit Secret Code'), codeInput),
+      el('div', undefined, el('label', { className: 'field-label' }, 'Sender Wi-Fi IP : Port or QR URL'), hostInput),
+      el('div', undefined, el('label', { className: 'field-label' }, '6-Digit Secret Code'), codeInput)
+    );
+
+    const peerBox = renderPeerSessionBox();
+    if (peerBox) leftCard.append(peerBox);
+
+    leftCard.append(
       el(
         'div',
         { className: 'btn-row' },
         el(
           'button',
           {
-            className: 'btn btn-glass',
-            onClick: () => void runConnectionCheck()
+            className: 'btn btn-secondary',
+            onClick: () => void runConnectionCheck('send')
           },
-          'Check Connection'
+          createUiIcon('wifi', 17),
+          'Verify Connection'
         ),
         el(
           'button',
           {
             className: 'btn btn-primary',
+            style: 'flex:1 1 200px;',
             onClick: () => void handleReceiveConnect()
           },
+          createUiIcon('receive', 17),
           'Connect to Sender'
         )
       )
     );
 
-    const rightCard = el('section', { className: 'glass-card stack' });
-    rightCard.append(
+    const rightCard = el(
+      'aside',
+      { className: 'panel stack' },
       el('h2', undefined, '2. Browser Download Capabilities'),
       el(
         'div',
@@ -1560,37 +2211,53 @@ function renderReceiveScreen(): HTMLElement {
               : 'Safe browser download fallback (up to 250 MB per file).'
           )
         ),
-        el('span', { className: caps.fileSystemSaveAvailable ? 'badge badge-ok' : 'badge' }, caps.fileSystemSaveAvailable ? 'Streaming' : 'Blob Save')
+        el(
+          'span',
+          { className: caps.fileSystemSaveAvailable ? 'badge badge-ok' : 'badge' },
+          caps.fileSystemSaveAvailable ? 'Streaming' : 'Blob Save'
+        )
       ),
       el(
         'div',
         { className: 'banner banner-info' },
-        el('strong', undefined, 'iPhone Safari & Browser Notice: '),
-        'Keep this tab open and screen awake while receiving. Locking the device or switching apps pauses active transfers.'
+        el('strong', undefined, 'iPhone Safari & Mobile Browser Notice: '),
+        'Keep this tab visible and screen awake during downloads. Switching apps or locking the screen pauses active browser transfers.'
       )
     );
 
-    if (parsedHost) {
-      const mixedBanner = renderMixedContentNotice(parsedHost.baseUrl, 'send');
+    if (parsedManual.target) {
+      const mixedBanner = renderMixedContentNotice(parsedManual.target.baseUrl, 'send');
       if (mixedBanner) rightCard.append(mixedBanner);
     }
 
+    rightCard.append(renderTroubleshootingPanel('receive'));
+
     container.append(el('div', { className: 'workspace-grid' }, leftCard, rightCard));
   } else if (state.receiveStep === 'waiting') {
+    const rem = getRemainingSessionSec();
     container.append(
       el(
         'section',
-        { className: 'glass-card stack' },
-        el('h2', undefined, 'Waiting for Sender Approval'),
+        { className: 'panel stack' },
+        el(
+          'div',
+          { className: 'summary-row' },
+          el('h2', undefined, `Waiting for ${state.senderName} to Approve`),
+          el(
+            'span',
+            { id: 'sessionExpiryText', className: 'badge' },
+            rem !== null ? `Expires in ${formatDuration(rem)}` : 'Pending Approval'
+          )
+        ),
         el('p', { className: 'muted' }, `Ask "${state.senderName}" to tap Approve for "${state.peerName}".`),
         el(
           'button',
           {
-            className: 'btn btn-danger btn-full',
+            className: 'btn btn-danger',
             onClick: async () => {
               stopPolling();
               await client.sendReceiverAction('cancel');
-              client.clearSession();
+              clearPeerSessionState();
               state.receiveStep = 'connect';
               render();
             }
@@ -1601,65 +2268,80 @@ function renderReceiveScreen(): HTMLElement {
     );
   } else if (state.receiveStep === 'preview') {
     const total = state.files.reduce((acc, f) => acc + f.sizeBytes, 0);
-    const list = el('div', { className: 'stack' });
+    const rem = getRemainingSessionSec();
+    const list = el('div', { className: 'stack', style: 'gap:10px;' });
     for (const f of state.files) {
+      const { kind, extension } = getFileKindAndExtension(f.name, f.mimeType);
       list.append(
         el(
           'div',
           { className: 'file-row' },
           el(
             'div',
-            { className: 'file-info' },
-            el('div', { className: 'file-name' }, f.name),
-            el('div', { className: 'file-meta' }, `${formatBytes(f.sizeBytes)} · ${f.mimeType}`)
+            { className: 'file-lead' },
+            el('div', { className: 'file-type-icon' }, createUiIcon(kind, 20)),
+            el(
+              'div',
+              { className: 'file-info' },
+              el('div', { className: 'file-name' }, f.name),
+              el('div', { className: 'file-meta' }, `${formatBytes(f.sizeBytes)} · ${extension.toUpperCase()} · ${f.mimeType}`)
+            )
           ),
-          el('span', { className: 'badge' }, f.sha256 ? 'SHA-256' : f.extension.toUpperCase() || 'FILE')
+          el('span', { className: 'badge' }, f.sha256 ? 'SHA-256' : extension.toUpperCase())
         )
       );
     }
 
-    const previewCard = el(
-      'section',
-      { className: 'glass-card stack' },
-      el('h2', undefined, `Incoming from ${state.senderName}`),
-      el('p', { className: 'muted' }, `${state.files.length} file(s) · ${formatBytes(total)} total`),
-      state.storageBlockedError ? el('div', { className: 'banner banner-err' }, state.storageBlockedError) : null,
-      state.storageWarning ? el('div', { className: 'banner banner-warn' }, state.storageWarning) : null,
-      list,
+    container.append(
       el(
-        'div',
-        { className: 'btn-row' },
+        'section',
+        { className: 'panel stack' },
         el(
-          'button',
-          {
-            className: 'btn btn-danger',
-            onClick: async () => {
-              await client.sendReceiverAction('reject');
-              client.clearSession();
-              state.receiveStep = 'connect';
-              render();
-            }
-          },
-          'Reject'
+          'div',
+          { className: 'summary-row' },
+          el('h2', undefined, `Incoming from ${state.senderName}`),
+          rem !== null ? el('span', { id: 'sessionExpiryText', className: 'badge' }, `Expires in ${formatDuration(rem)}`) : null
         ),
+        el('p', { className: 'muted' }, `${state.files.length} file(s) · ${formatBytes(total)} total`),
+        state.storageBlockedError ? el('div', { className: 'banner banner-err' }, state.storageBlockedError) : null,
+        state.storageWarning ? el('div', { className: 'banner banner-warn' }, state.storageWarning) : null,
+        list,
         el(
-          'button',
-          {
-            className: 'btn btn-primary',
-            disabled: Boolean(state.storageBlockedError),
-            onClick: () => void handleAcceptAndDownload()
-          },
-          'Accept & Save'
+          'div',
+          { className: 'btn-row' },
+          el(
+            'button',
+            {
+              className: 'btn btn-danger',
+              onClick: async () => {
+                await client.sendReceiverAction('reject');
+                clearPeerSessionState();
+                state.receiveStep = 'connect';
+                render();
+              }
+            },
+            'Reject'
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn-primary',
+              style: 'flex:1 1 200px;',
+              disabled: Boolean(state.storageBlockedError),
+              onClick: () => void handleAcceptAndDownload()
+            },
+            createUiIcon('download', 17),
+            'Accept & Save'
+          )
         )
       )
     );
-    container.append(previewCard);
   } else if (state.receiveStep === 'downloading') {
     container.append(
       el(
         'section',
-        { className: 'glass-card stack' },
-        el('h2', undefined, 'Receiving Over Local Wi-Fi'),
+        { className: 'panel stack' },
+        el('h2', undefined, `Receiving from ${state.senderName}`),
         el(
           'div',
           { className: 'summary-row' },
@@ -1678,7 +2360,7 @@ function renderReceiveScreen(): HTMLElement {
           el(
             'button',
             {
-              className: 'btn btn-glass',
+              className: 'btn btn-secondary',
               onClick: async () => {
                 state.isPaused = !state.isPaused;
                 client.setPaused(state.isPaused);
@@ -1695,7 +2377,7 @@ function renderReceiveScreen(): HTMLElement {
               onClick: async () => {
                 client.cancelActive();
                 await client.sendReceiverAction('cancel');
-                client.clearSession();
+                clearPeerSessionState();
                 state.receiveStep = 'connect';
                 render();
               }
@@ -1706,20 +2388,26 @@ function renderReceiveScreen(): HTMLElement {
       )
     );
   } else if (state.receiveStep === 'completed') {
-    const list = el('div', { className: 'stack' });
+    const list = el('div', { className: 'stack', style: 'gap:10px;' });
     for (const r of state.results) {
+      const { kind } = getFileKindAndExtension(r.file.name, r.file.mimeType);
       list.append(
         el(
           'div',
           { className: 'file-row' },
           el(
             'div',
-            { className: 'file-info' },
-            el('div', { className: 'file-name' }, r.file.name),
+            { className: 'file-lead' },
+            el('div', { className: 'file-type-icon' }, createUiIcon(kind, 20)),
             el(
               'div',
-              { className: 'file-meta' },
-              `${formatBytes(r.file.sizeBytes)} · ${r.savedViaStream ? 'Streamed to disk' : 'Saved via browser download'}`
+              { className: 'file-info' },
+              el('div', { className: 'file-name' }, r.file.name),
+              el(
+                'div',
+                { className: 'file-meta' },
+                `${formatBytes(r.file.sizeBytes)} · ${r.savedViaStream ? 'Streamed to disk' : 'Saved via browser download'}`
+              )
             )
           ),
           el('span', { className: 'badge badge-ok' }, r.sha256Verified ? 'SHA-256 Verified' : 'Complete')
@@ -1730,23 +2418,39 @@ function renderReceiveScreen(): HTMLElement {
     container.append(
       el(
         'section',
-        { className: 'glass-card stack' },
+        { className: 'panel stack' },
         el('h2', undefined, 'Transfer Complete'),
-        el('p', { className: 'muted' }, 'All files passed byte-length & SHA-256 integrity checks.'),
+        el('p', { className: 'muted' }, 'All received files passed byte-length and SHA-256 integrity checks.'),
         list,
         el(
-          'button',
-          {
-            className: 'btn btn-primary btn-full',
-            onClick: () => {
-              client.clearSession();
-              state.receiveStep = 'connect';
-              state.codeInput = '';
-              state.results = [];
-              render();
-            }
-          },
-          'Done'
+          'div',
+          { className: 'btn-row' },
+          el(
+            'button',
+            {
+              className: 'btn btn-primary',
+              onClick: () => {
+                clearPeerSessionState();
+                state.receiveStep = 'connect';
+                state.codeInput = '';
+                state.results = [];
+                render();
+              }
+            },
+            'Receive More Files'
+          ),
+          el(
+            'button',
+            {
+              className: 'btn btn-secondary',
+              onClick: () => {
+                clearPeerSessionState();
+                state.receiveStep = 'connect';
+                navigateTo('home');
+              }
+            },
+            'Return Home'
+          )
         )
       )
     );
@@ -1759,27 +2463,29 @@ function renderHistoryScreen(): HTMLElement {
   const container = el('main', { className: 'stack' });
   container.append(renderSubscreenHeader('Transfer History', () => navigateTo('home')));
 
-  const card = el('section', { className: 'glass-card stack' });
-  const headerRow = el(
-    'div',
-    { className: 'summary-row' },
-    el('span', undefined, `${state.history.length} verified session(s)`),
-    state.history.length > 0
-      ? el(
-          'button',
-          {
-            className: 'btn btn-glass btn-sm',
-            onClick: () => {
-              state.history = [];
-              localStorage.removeItem(HISTORY_STORAGE_KEY);
-              render();
-            }
-          },
-          'Clear History'
-        )
-      : null
+  const card = el('section', { className: 'panel stack' });
+  card.append(
+    el(
+      'div',
+      { className: 'summary-row' },
+      el('span', undefined, `${state.history.length} verified session(s)`),
+      state.history.length > 0
+        ? el(
+            'button',
+            {
+              className: 'btn btn-secondary btn-sm',
+              onClick: () => {
+                state.history = [];
+                localStorage.removeItem(HISTORY_STORAGE_KEY);
+                render();
+              }
+            },
+            createUiIcon('trash', 15),
+            'Clear History'
+          )
+        : null
+    )
   );
-  card.append(headerRow);
 
   if (state.history.length === 0) {
     card.append(
@@ -1790,7 +2496,7 @@ function renderHistoryScreen(): HTMLElement {
       )
     );
   } else {
-    const list = el('div', { className: 'stack' });
+    const list = el('div', { className: 'stack', style: 'gap:10px;' });
     for (const item of state.history) {
       const when = new Date(item.timestampMs).toLocaleString();
       const previewNames =
@@ -1802,18 +2508,27 @@ function renderHistoryScreen(): HTMLElement {
           { className: 'file-row' },
           el(
             'div',
-            { className: 'file-info' },
+            { className: 'file-lead' },
             el(
               'div',
-              { className: 'file-name' },
-              `${item.direction === 'sent' ? '↑ Sent to' : '↓ Received from'} ${item.peerName}`
+              { className: 'file-type-icon' },
+              createUiIcon(item.direction === 'sent' ? 'send' : 'receive', 18)
             ),
             el(
               'div',
-              { className: 'file-meta' },
-              `${item.fileCount} file(s) · ${formatBytes(item.totalBytes)} · ${when}`
-            ),
-            previewNames ? el('div', { className: 'file-meta' }, previewNames) : null
+              { className: 'file-info' },
+              el(
+                'div',
+                { className: 'file-name' },
+                `${item.direction === 'sent' ? 'Sent to' : 'Received from'} ${item.peerName}`
+              ),
+              el(
+                'div',
+                { className: 'file-meta' },
+                `${item.fileCount} file(s) · ${formatBytes(item.totalBytes)} · ${when}`
+              ),
+              previewNames ? el('div', { className: 'file-meta' }, previewNames) : null
+            )
           ),
           el('span', { className: 'badge badge-ok' }, item.verified ? 'Verified' : 'Done')
         )
@@ -1856,14 +2571,14 @@ function renderSettingsScreen(): HTMLElement {
   const netBadge = formatPermBadge(state.localNetState);
   const notifBadge = formatPermBadge(state.notifPerm);
 
-  // Left column: Real Browser Permissions Center
-  const permCard = el('section', { className: 'glass-card stack' });
-  permCard.append(
+  const permCard = el(
+    'section',
+    { className: 'panel stack' },
     el('h2', undefined, 'Browser Permissions'),
     el(
       'p',
       { className: 'muted' },
-      'DropLink requests only minimum permissions when you explicitly trigger an action—never microphone, contacts, or location.'
+      'DropLink requests permissions strictly on action—never microphone, contacts, or location.'
     ),
     el(
       'div',
@@ -1889,11 +2604,7 @@ function renderSettingsScreen(): HTMLElement {
         'div',
         { className: 'file-info' },
         el('div', { className: 'file-name' }, 'Camera (QR Scanner)'),
-        el(
-          'div',
-          { className: 'file-meta' },
-          'Requested only when scanning a pairing QR code; stops when closed.'
-        )
+        el('div', { className: 'file-meta' }, 'Used only while scanning a QR code; stops immediately when closed.')
       ),
       el('span', { className: camBadge.cls }, camBadge.label)
     ),
@@ -1915,11 +2626,7 @@ function renderSettingsScreen(): HTMLElement {
         'div',
         { className: 'file-info' },
         el('div', { className: 'file-name' }, 'Notifications (Optional)'),
-        el(
-          'div',
-          { className: 'file-meta' },
-          'Used for incoming transfer or completion alerts while active. Not guaranteed in background tabs on every browser.'
-        )
+        el('div', { className: 'file-meta' }, 'Transfer completion alerts while active.')
       ),
       el('span', { className: notifBadge.cls }, notifBadge.label)
     ),
@@ -1929,23 +2636,25 @@ function renderSettingsScreen(): HTMLElement {
       el(
         'button',
         {
-          className: 'btn btn-glass btn-sm',
+          className: 'btn btn-secondary btn-sm',
           onClick: () => navigateTo('receive')
         },
+        createUiIcon('qr', 15),
         'Open QR Scanner'
       ),
       el(
         'button',
         {
-          className: 'btn btn-glass btn-sm',
+          className: 'btn btn-secondary btn-sm',
           onClick: () => void runConnectionCheck()
         },
+        createUiIcon('wifi', 15),
         'Check Connection'
       ),
       el(
         'button',
         {
-          className: 'btn btn-glass btn-sm',
+          className: 'btn btn-secondary btn-sm',
           disabled: state.notifPerm === 'unsupported' || state.notifPerm === 'granted',
           onClick: async () => {
             state.notifPerm = await requestTransferNotifications();
@@ -1962,13 +2671,13 @@ function renderSettingsScreen(): HTMLElement {
       el(
         'button',
         {
-          className: 'btn btn-glass btn-sm',
+          className: 'btn btn-secondary btn-sm',
           onClick: () => {
             state.permissionHelpOpen = !state.permissionHelpOpen;
             render();
           }
         },
-        state.permissionHelpOpen ? 'Hide Permission Help' : 'Open Permission Help'
+        state.permissionHelpOpen ? 'Hide Permission Help' : 'Permission Help'
       )
     )
   );
@@ -1977,28 +2686,15 @@ function renderSettingsScreen(): HTMLElement {
     permCard.append(
       el(
         'div',
-        { className: 'banner banner-info stack' },
+        { className: 'banner banner-info stack', style: 'gap:6px;' },
         el('strong', undefined, 'How to Reset Blocked Permissions'),
-        el(
-          'div',
-          undefined,
-          '• Chrome / Edge: Click the padlock or site-settings icon left of the URL → Site settings → allow Camera, Local network access, or Notifications.'
-        ),
-        el(
-          'div',
-          undefined,
-          '• iPhone / Mac Safari: Tap "aA" in the address bar → Website Settings (or iOS Settings → Safari → Camera).'
-        ),
-        el(
-          'div',
-          undefined,
-          '• Mixed Content on HTTPS: Open the Android host’s direct http://<lan-ip>:53318 link shown after entering the IP.'
-        )
+        el('div', undefined, '• Chrome / Edge: Tap the padlock icon left of the URL → Site settings → allow Camera or Local network access.'),
+        el('div', undefined, '• iPhone / Mac Safari: Tap "aA" → Website Settings → Camera → Allow.'),
+        el('div', undefined, '• Mixed Content on HTTPS: Open the direct http://<lan-ip>:53318 link shown after entering the Android host IP.')
       )
     );
   }
 
-  // Right column: Device Name, Theme, History Shortcut & Support
   const nameInput = el('input', {
     className: 'input',
     type: 'text',
@@ -2012,12 +2708,12 @@ function renderSettingsScreen(): HTMLElement {
   });
 
   const themeRow = el('div', { className: 'btn-row' });
-  (['system', 'light', 'dark'] as ThemeMode[]).forEach((mode) => {
+  (['dark', 'light', 'system'] as ThemeMode[]).forEach((mode) => {
     themeRow.append(
       el(
         'button',
         {
-          className: state.theme === mode ? 'btn btn-primary btn-sm' : 'btn btn-glass btn-sm',
+          className: state.theme === mode ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm',
           onClick: () => {
             state.theme = mode;
             localStorage.setItem(THEME_STORAGE_KEY, mode);
@@ -2030,17 +2726,18 @@ function renderSettingsScreen(): HTMLElement {
     );
   });
 
-  const rightCard = el('section', { className: 'glass-card stack' });
-  rightCard.append(
+  const rightCard = el(
+    'section',
+    { className: 'panel stack' },
     el(
       'div',
       { className: 'brand-about-row' },
       el('img', {
         className: 'brand-about-logo',
         src: LOGO_SRC,
-        alt: 'DropLink official logo',
-        width: '56',
-        height: '56'
+        alt: 'DropLink logo',
+        width: '48',
+        height: '48'
       }),
       el(
         'div',
@@ -2050,91 +2747,27 @@ function renderSettingsScreen(): HTMLElement {
       )
     ),
     el('div', undefined, el('label', { className: 'field-label' }, 'Device Display Name'), nameInput),
-    el('div', undefined, el('label', { className: 'field-label' }, 'Appearance'), themeRow),
+    el('div', undefined, el('label', { className: 'field-label' }, 'Theme'), themeRow),
+    el('div', { id: 'settingsReleaseSlot' }, buildSettingsReleaseBox()),
     el(
       'div',
-      { className: 'btn-row' },
-      el(
-        'button',
-        {
-          className: 'btn btn-glass btn-sm',
-          onClick: () => navigateTo('history')
-        },
-        `View History (${state.history.length})`
-      ),
-      state.history.length > 0
-        ? el(
-            'button',
-            {
-              className: 'btn btn-danger btn-sm',
-              onClick: () => {
-                state.history = [];
-                localStorage.removeItem(HISTORY_STORAGE_KEY);
-                state.infoMsg = 'Transfer history cleared.';
-                render();
-              }
-            },
-            'Clear History'
-          )
-        : null
-    ),
-    el(
-      'div',
-      { className: 'support-box' },
-      el('strong', { style: 'font-size:13.5px;' }, 'Android Companion App'),
-      el('div', { className: 'footer-note' }, state.androidRelease.message),
-      el(
-        'div',
-        { className: 'btn-row' },
-        state.androidRelease.status === 'available' && state.androidRelease.apkUrl
-          ? el(
-              'a',
-              {
-                className: 'btn btn-primary btn-sm',
-                href: state.androidRelease.apkUrl,
-                download: state.androidRelease.apkName ?? 'DropLink.apk',
-                rel: 'noopener noreferrer'
-              },
-              `Download Android App (${state.androidRelease.tagName ?? 'APK'})`
-            )
-          : el(
-              'a',
-              {
-                className: 'btn btn-glass btn-sm',
-                href: state.androidRelease.releaseUrl,
-                target: '_blank',
-                rel: 'noopener noreferrer'
-              },
-              'Open GitHub Releases'
-            )
-      )
-    ),
-    el(
-      'div',
-      { className: 'support-box' },
+      { className: 'panel-subtle stack', style: 'gap:6px;' },
       el('strong', { style: 'font-size:13.5px;' }, 'Install DropLink PWA'),
       el(
         'div',
         { className: 'footer-note' },
-        'iPhone Safari: tap Share → Add to Home Screen. Android Chrome / Desktop: tap Install in the address bar or browser menu.'
+        'iPhone Safari: tap Share → Add to Home Screen. Android Chrome / Desktop: tap Install in the address bar.'
       )
     ),
     el(
       'div',
-      { className: 'support-box' },
+      { className: 'panel-subtle stack', style: 'gap:6px;' },
       el('strong', { style: 'font-size:13.5px;' }, 'Help & Support'),
       el(
         'div',
         { className: 'footer-note' },
         'Need help with DropLink? Contact ',
-        el(
-          'a',
-          {
-            className: 'support-link',
-            href: `mailto:${SUPPORT_EMAIL}`
-          },
-          SUPPORT_EMAIL
-        ),
+        el('a', { className: 'support-link', href: `mailto:${SUPPORT_EMAIL}` }, SUPPORT_EMAIL),
         ' for setup, connection, transfer, or bug-report assistance.'
       )
     )
@@ -2145,11 +2778,12 @@ function renderSettingsScreen(): HTMLElement {
 }
 
 function renderBottomNav(): HTMLElement {
-  const items: Array<{ id: Screen; icon: string; label: string }> = [
-    { id: 'home', icon: '⌂', label: 'Home' },
-    { id: 'send', icon: '↑', label: 'Send' },
-    { id: 'receive', icon: '↓', label: 'Receive' },
-    { id: 'history', icon: '◷', label: 'History' }
+  const items: Array<{ id: Screen; icon: UiIconName; label: string }> = [
+    { id: 'home', icon: 'home', label: 'Home' },
+    { id: 'send', icon: 'send', label: 'Send' },
+    { id: 'receive', icon: 'receive', label: 'Receive' },
+    { id: 'history', icon: 'history', label: 'History' },
+    { id: 'settings', icon: 'settings', label: 'Settings' }
   ];
 
   return el(
@@ -2163,7 +2797,7 @@ function renderBottomNav(): HTMLElement {
           'aria-current': state.screen === item.id ? 'page' : 'false',
           onClick: () => navigateTo(item.id)
         },
-        el('span', { className: 'nav-icon' }, item.icon),
+        createUiIcon(item.icon, 19),
         el('span', undefined, item.label)
       )
     )
@@ -2178,14 +2812,7 @@ function renderFooter(): HTMLElement {
       'div',
       { className: 'footer-note' },
       'Need help with DropLink? Contact ',
-      el(
-        'a',
-        {
-          className: 'support-link',
-          href: `mailto:${SUPPORT_EMAIL}`
-        },
-        SUPPORT_EMAIL
-      ),
+      el('a', { className: 'support-link', href: `mailto:${SUPPORT_EMAIL}` }, SUPPORT_EMAIL),
       ' for setup, connection, transfer, or bug-report assistance.'
     ),
     el(
@@ -2234,7 +2861,6 @@ function hydrateFromLocation(): void {
   const host = params.get('host')?.trim() ?? '';
   const mode = params.get('mode')?.trim() ?? '';
 
-  // Immediately scrub query params from address bar so pairing codes never linger in history
   if (window.history?.replaceState && window.location.search) {
     window.history.replaceState({}, document.title, `${window.location.pathname}${window.location.hash}`);
   }

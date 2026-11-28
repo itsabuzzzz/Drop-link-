@@ -6,6 +6,7 @@ import {
 } from '../src/permissions';
 import {
   DropLinkWebClient,
+  buildDropLinkQrUrl,
   computeBlobSha256,
   detectMixedContentRestriction,
   isPrivateLanIpv4,
@@ -13,11 +14,23 @@ import {
   parseHostPort,
   sanitizeFileName
 } from '../src/protocol';
+import { startQrScanner } from '../src/qrScanner';
 import {
   extractSha256FromReleaseBody,
   parseGitHubReleasePayload
 } from '../src/release';
 import { Sha256, sha256Hex } from '../src/sha256';
+import {
+  MAX_BATCH_FILES,
+  addFilesToQueue,
+  canTransitionToSendPairing,
+  getFileKindAndExtension,
+  isSessionExpiredState,
+  nextSendStepAfterQueueChange,
+  parseManualEndpointInput,
+  removeFileFromQueue,
+  summarizeQueue
+} from '../src/transferState';
 
 describe('Sha256 pure-TS incremental implementation', () => {
   it('matches known SHA-256 test vectors across chunk boundaries', () => {
@@ -590,6 +603,297 @@ describe('GitHub Release APK metadata parser', () => {
     expect(extractSha256FromReleaseBody('no hash here')).toBeNull();
   });
 });
+
+describe('Send workflow queue, step transitions, and long filenames', () => {
+  it('handles selecting 1 file, multiple files, deduplication, removal, total size, and step transitions', () => {
+    const firstBatch = addFilesToQueue(
+      [],
+      [{ name: 'vacation-photo.jpg', size: 2048, type: 'image/jpeg', lastModified: 100 }],
+      (i) => `f-${i}`
+    );
+    expect(firstBatch.items).toHaveLength(1);
+    expect(firstBatch.items[0].kind).toBe('image');
+    expect(firstBatch.items[0].extension).toBe('JPG');
+    expect(canTransitionToSendPairing(firstBatch.items)).toBe(true);
+    expect(summarizeQueue(firstBatch.items)).toEqual({ fileCount: 1, totalBytes: 2048 });
+
+    const secondBatch = addFilesToQueue(
+      firstBatch.items,
+      [
+        { name: 'vacation-photo.jpg', size: 2048, type: 'image/jpeg', lastModified: 100 }, // exact duplicate ignored
+        { name: 'invoice.pdf', size: 4096, type: 'application/pdf', lastModified: 200 },
+        { name: 'invoice.pdf', size: 8192, type: 'application/pdf', lastModified: 300 } // same name, different file deduplicated
+      ],
+      (i) => `b-${i}`
+    );
+    expect(secondBatch.items).toHaveLength(3);
+    expect(secondBatch.items.map((x) => x.safeName)).toEqual([
+      'vacation-photo.jpg',
+      'invoice.pdf',
+      'invoice (1).pdf'
+    ]);
+    expect(summarizeQueue(secondBatch.items)).toEqual({
+      fileCount: 3,
+      totalBytes: 2048 + 4096 + 8192
+    });
+
+    const afterRemove = removeFileFromQueue(secondBatch.items, 'b-0');
+    expect(afterRemove).toHaveLength(2);
+    expect(afterRemove.map((x) => x.safeName)).toEqual(['vacation-photo.jpg', 'invoice.pdf']);
+    expect(nextSendStepAfterQueueChange('pair', afterRemove)).toBe('pair');
+
+    const afterClear = removeFileFromQueue(
+      removeFileFromQueue(afterRemove, 'f-0'),
+      'b-1'
+    );
+    expect(afterClear).toHaveLength(0);
+    expect(canTransitionToSendPairing(afterClear)).toBe(false);
+    expect(nextSendStepAfterQueueChange('pair', afterClear)).toBe('files');
+  });
+
+  it('enforces batch limit and bounds extra-long filenames without overflow', () => {
+    const many = Array.from({ length: MAX_BATCH_FILES + 5 }, (_, idx) => ({
+      name: `item_${idx}.txt`,
+      size: 100,
+      type: 'text/plain',
+      lastModified: idx + 1
+    }));
+    const capped = addFilesToQueue([], many, (i) => `m-${i}`);
+    expect(capped.items).toHaveLength(MAX_BATCH_FILES);
+    expect(capped.limitExceeded).toBe(true);
+
+    const longName = `${'ultra_long_filename_segment_'.repeat(8)}.tar.gz`;
+    const sanitized = sanitizeFileName(longName);
+    expect(sanitized.length).toBeLessThanOrEqual(120);
+    expect(getFileKindAndExtension(sanitized).kind).toBe('archive');
+  });
+});
+
+describe('QR URL generation, decoding, and manual pairing validation', () => {
+  it('generates and round-trip decodes valid local receive and send QR URLs while rejecting public hosts', () => {
+    const receiveUrl = buildDropLinkQrUrl({
+      host: '192.168.1.44',
+      port: 53318,
+      code: '739104',
+      sessionId: 'sess99',
+      mode: 'receive'
+    });
+    expect(receiveUrl).toBe('http://192.168.1.44:53318/?v=1&mode=receive&sid=sess99&code=739104');
+    expect(parseDropLinkUrl(receiveUrl!)).toEqual({
+      host: '192.168.1.44',
+      port: 53318,
+      baseUrl: 'http://192.168.1.44:53318',
+      code: '739104',
+      sessionId: 'sess99',
+      mode: 'receive'
+    });
+
+    const sendUrl = buildDropLinkQrUrl({
+      host: '10.0.0.5',
+      port: 53318,
+      code: '123456',
+      mode: 'send'
+    });
+    expect(sendUrl).toBe('http://10.0.0.5:53318/?v=1&code=123456');
+    expect(buildDropLinkQrUrl({ host: '8.8.8.8', code: '123456', mode: 'receive' })).toBeNull();
+    expect(buildDropLinkQrUrl({ host: '192.168.1.44', code: '12ab', mode: 'receive' })).toBeNull();
+    expect(parseDropLinkUrl('not-a-valid-qr')).toBeNull();
+  });
+
+  it('parses manual IP:port and pasted QR URLs while rejecting public IPs/domains', () => {
+    const hostPortRes = parseManualEndpointInput('192.168.43.1:53318');
+    expect(hostPortRes.hostPort).toBe('192.168.43.1:53318');
+    expect(hostPortRes.target?.baseUrl).toBe('http://192.168.43.1:53318');
+
+    const pastedQrRes = parseManualEndpointInput(
+      'http://172.16.4.10:53318/?v=1&mode=receive&code=889900'
+    );
+    expect(pastedQrRes.hostPort).toBe('172.16.4.10:53318');
+    expect(pastedQrRes.target?.code).toBe('889900');
+    expect(pastedQrRes.target?.mode).toBe('receive');
+
+    const publicRejected = parseManualEndpointInput('93.184.216.34:53318');
+    expect(publicRejected.hostPort).toBeNull();
+    expect(publicRejected.rejectedReason).toMatch(/private/i);
+
+    const externalDomainRejected = parseManualEndpointInput('https://evil.example.com/?code=123456');
+    expect(externalDomainRejected.hostPort).toBeNull();
+    expect(externalDomainRejected.rejectedReason).toMatch(/private local Wi-Fi/i);
+  });
+});
+
+describe('Session expiry, receiver rejection, connection failures, and cancellation', () => {
+  it('handles receiver rejection and expired sessions via pollSession', async () => {
+    let stage = 0;
+    const client = new DropLinkWebClient(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth')) {
+        return new Response(JSON.stringify({ token: 'tok-rej', peerId: 'p-1', expiresAtMs: 9999 }), {
+          status: 200
+        });
+      }
+      if (url.endsWith('/api/v1/session')) {
+        stage += 1;
+        return new Response(
+          JSON.stringify({
+            protocolVersion: '1.0',
+            status: stage === 1 ? 'rejected' : 'expired',
+            approved: false,
+            deviceName: 'Pixel Receiver',
+            mode: 'receive',
+            remainingSec: stage === 1 ? 300 : 0,
+            files: []
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    });
+
+    client.setConnection('192.168.1.25:53318');
+    await client.authenticate('123456', 'Desktop Chrome', 'Mac Browser');
+
+    const rejected = await client.pollSession();
+    expect(rejected.status).toBe('rejected');
+    expect(rejected.approved).toBe(false);
+    expect(isSessionExpiredState(rejected.remainingSec ?? null, rejected.status)).toBe(false);
+
+    const expired = await client.pollSession();
+    expect(expired.status).toBe('expired');
+    expect(isSessionExpiredState(expired.remainingSec ?? null, expired.status)).toBe(true);
+  });
+
+  it('aborts active upload cleanly when cancelActive + cancelUpload are triggered', async () => {
+    let cancelSent = false;
+    const payload = new Uint8Array(64 * 1024);
+    const blob = new Blob([payload]);
+
+    const client = new DropLinkWebClient(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth')) {
+        return new Response(JSON.stringify({ token: 'tok-cancel', peerId: 'pc', expiresAtMs: 9999 }), {
+          status: 200
+        });
+      }
+      if (url.endsWith('/api/v1/upload/chunk/0')) {
+        client.cancelActive();
+        if (init?.signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+      }
+      if (url.endsWith('/api/v1/upload/cancel')) {
+        cancelSent = true;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    client.setConnection('192.168.1.77:53318');
+    await client.authenticate('654321', 'Web', 'Browser');
+
+    await expect(
+      client.uploadFileChunked(
+        0,
+        blob,
+        { name: 'cancel.bin', sizeBytes: payload.byteLength, mimeType: 'application/octet-stream', sha256: 'a'.repeat(64) },
+        payload.byteLength,
+        0,
+        Date.now(),
+        () => undefined,
+        16 * 1024
+      )
+    ).rejects.toThrow(/Aborted|cancelled/i);
+
+    await client.cancelUpload();
+    expect(cancelSent).toBe(true);
+  });
+});
+
+describe('QR scanner permission denial fallback and track cleanup', () => {
+  it('surfaces NotAllowedError as camera denied fallback and stops media tracks on close', async () => {
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCaf = globalThis.cancelAnimationFrame;
+
+    let stopCalled = 0;
+    const fakeVideo = {
+      srcObject: null as unknown,
+      readyState: 0,
+      setAttribute: () => undefined,
+      play: async () => undefined
+    } as unknown as HTMLVideoElement;
+
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          createElement: () => ({ getContext: () => null })
+        }
+      });
+      globalThis.requestAnimationFrame = () => 42;
+      globalThis.cancelAnimationFrame = () => undefined;
+
+      // Case 1: Camera permission denied fallback
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+          mediaDevices: {
+            getUserMedia: async () => {
+              const err = new Error('Permission denied');
+              err.name = 'NotAllowedError';
+              throw err;
+            }
+          }
+        }
+      });
+
+      let capturedErr: { permissionState: string; message: string } | null = null;
+      await startQrScanner(
+        fakeVideo,
+        () => undefined,
+        (err) => {
+          capturedErr = err;
+        }
+      );
+      expect(capturedErr).not.toBeNull();
+      expect(capturedErr!.permissionState).toBe('denied');
+      expect(capturedErr!.message).toMatch(/manually/i);
+
+      // Case 2: Camera granted then closed -> media tracks stopped & srcObject cleared
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: {
+          mediaDevices: {
+            getUserMedia: async () => ({
+              getTracks: () => [{ stop: () => { stopCalled += 1; } }]
+            })
+          }
+        }
+      });
+
+      let permGranted = false;
+      const session = await startQrScanner(
+        fakeVideo,
+        () => undefined,
+        () => undefined,
+        () => {
+          permGranted = true;
+        }
+      );
+      expect(permGranted).toBe(true);
+      session.stop();
+      expect(stopCalled).toBe(1);
+      expect(fakeVideo.srcObject).toBeNull();
+    } finally {
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+      if (origDocument) Object.defineProperty(globalThis, 'document', origDocument);
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCaf;
+    }
+  });
+});
+
 
 
 

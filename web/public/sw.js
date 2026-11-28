@@ -1,9 +1,10 @@
-const SHELL_CACHE = 'droplink-shell-v3';
+const SHELL_CACHE = 'droplink-shell-v4';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './404.html',
   './manifest.webmanifest',
+  './droplink-logo.svg',
   './droplink-logo.png',
   './droplink-logo-192.png',
   './favicon-64.png',

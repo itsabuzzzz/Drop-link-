@@ -198,6 +198,19 @@ class DropLinkUnitTest {
             assertEquals("nosniff", okOriginResp.header("X-Content-Type-Options"))
             okOriginResp.close()
 
+            // Private Network Access preflight allows trusted origin cleanly
+            val pnaPreflight = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/info")
+                    .method("OPTIONS", null)
+                    .header("Origin", "https://itsabuzzzz.github.io")
+                    .header("Access-Control-Request-Private-Network", "true")
+                    .build()
+            ).execute()
+            assertEquals(204, pnaPreflight.code)
+            assertEquals("true", pnaPreflight.header("Access-Control-Allow-Private-Network"))
+            pnaPreflight.close()
+
             // Request smuggling indicator (Transfer-Encoding) rejected with 400
             Socket("127.0.0.1", port).use { rawSock ->
                 rawSock.getOutputStream().write(
@@ -234,8 +247,20 @@ class DropLinkUnitTest {
             assertEquals(403, unapprovedFileResp.code)
             unapprovedFileResp.close()
 
-            // Approve peer -> full file download + SHA-256 header
+            // Approve peer -> /api/v1/session returns mode + remainingSec, and full file download + SHA-256 header
             mgr.approvePeer(peerId)
+            val sessResp = http.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/v1/session")
+                    .header("Authorization", "Bearer $token")
+                    .build()
+            ).execute()
+            assertEquals(200, sessResp.code)
+            val sessJson = sessResp.body?.string().orEmpty()
+            sessResp.close()
+            assertTrue(sessJson.contains("\"mode\":\"send\""))
+            assertTrue(sessJson.contains("\"remainingSec\":"))
+
             val fullResp = http.newCall(
                 Request.Builder()
                     .url("http://127.0.0.1:$port/api/v1/file/0")

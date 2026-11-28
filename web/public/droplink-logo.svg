@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="dlBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#11264D" />
+      <stop offset="100%" stop-color="#071124" />
+    </linearGradient>
+    <linearGradient id="dlPlane" x1="16" y1="16" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60B5FF" />
+      <stop offset="55%" stop-color="#1A8BFF" />
+      <stop offset="100%" stop-color="#0062CC" />
+    </linearGradient>
+    <linearGradient id="dlStroke" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5CB3FF" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0.24" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#dlBg)" />
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="url(#dlStroke)" stroke-width="1.5" />
+  <path d="M48.5 16.5L15.5 30.2C14.2 30.74 14.28 32.6 15.62 33.03L27.4 36.8L43.2 21.6L30.8 39.2L34.7 49.4C35.2 50.72 37.06 50.75 37.6 49.46L49.9 18.2C50.36 17.02 49.68 16.01 48.5 16.5Z" fill="url(#dlPlane)" />
+  <path d="M27.4 36.8L30.8 39.2L43.2 21.6L27.4 36.8Z" fill="#EBF5FF" />
+  <path d="M27.4 36.8V45.4C27.4 46.6 28.9 47.15 29.68 46.23L33.1 42.1L30.8 39.2L27.4 36.8Z" fill="#0B5ED7" />
+</svg>

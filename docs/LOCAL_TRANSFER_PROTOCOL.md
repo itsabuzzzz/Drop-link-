@@ -101,6 +101,8 @@ Verifies the 6-digit pairing code and registers a pending peer awaiting host app
   "protocolVersion": "1.0",
   "status": "approved",
   "approved": true,
+  "mode": "send",
+  "remainingSec": 542,
   "deviceName": "Pixel 8",
   "files": [
     {
